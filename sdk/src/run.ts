@@ -681,6 +681,7 @@ async function runOnce({
         requestApproval,
         apiKey,
         signal,
+        webSearch,
       })
     },
     requestMcpToolData: async ({ mcpConfig, toolNames }) => {
@@ -1027,6 +1028,7 @@ async function handleToolCall({
   requestApproval,
   apiKey,
   signal,
+  webSearch,
 }: {
   action: ServerAction<'tool-call-request'>
   overrides: NonNullable<CodebuffClientOptions['overrideTools']>
@@ -1039,6 +1041,8 @@ async function handleToolCall({
   requestApproval?: CodebuffClientOptions['requestApproval']
   apiKey: string
   signal?: AbortSignal
+  /** web_search provider config; read_url reuses its keys for extract fallback. */
+  webSearch?: WebSearchOptions
 }): Promise<{ output: ToolResultOutput[] }> {
   const toolName = action.toolName
   const input = action.input
@@ -1169,6 +1173,9 @@ async function handleToolCall({
       result = await readUrl({
         ...(input as Parameters<typeof readUrl>[0]),
         signal,
+        // Provider keys ride the run-options channel (ADR-12); read_url uses
+        // them only for its extract escalation, never for the local fetch.
+        ...(webSearch ? { webFetch: webSearch } : {}),
       })
     } else if (toolName === 'code_search') {
       result = await codeSearch({

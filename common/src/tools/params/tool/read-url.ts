@@ -39,7 +39,7 @@ const inputSchema = z
 const description = `
 Purpose: Fetch a URL returned by web_search and extract the readable page text so you can answer with source-backed evidence.
 
-Use this after web_search when snippets are not enough. Prefer authoritative, relevant pages from the search results. The tool follows redirects, extracts titles and metadata, strips scripts/styles/navigation boilerplate from HTML, and returns normalized readable text.
+Use this after web_search when snippets are not enough. Prefer authoritative, relevant pages from the search results. The tool follows redirects, extracts titles and metadata, strips scripts/styles/navigation boilerplate from HTML, and returns normalized readable text. PDFs are text-extracted, and pages that need JavaScript are rendered in a local headless browser when one is installed (otherwise a configured provider may fetch them).
 
 Do not use run_terminal_command with curl just to inspect web pages; use read_url instead. If read_url reports unsupported content or extraction failure, then choose a different search result or explain the limitation.
 
@@ -71,6 +71,12 @@ export const readUrlParams = {
         description: z.string().optional(),
         text: z.string(),
         truncated: z.boolean(),
+        /** `http`, `pdf`, `headless`, or the provider id that extracted it. */
+        via: z.string().optional(),
+        /** PDF page count when the source was a PDF. */
+        pages: z.number().optional(),
+        /** Human/model-readable note about a fallback that was used. */
+        notice: z.string().optional(),
       }),
       z.object({
         url: z.string().optional(),

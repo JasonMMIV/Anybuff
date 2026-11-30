@@ -23,6 +23,10 @@ const successValue = async (
   const result = await readUrl({
     url: init?.url ?? 'https://example.com/article',
     fetch,
+    // Unit tests must never launch a real browser or hit a provider API:
+    // both fallbacks are no-ops unless a test injects its own stub.
+    renderPage: async () => ({ error: 'headless rendering disabled in tests' }),
+    escalate: async () => ({ error: 'provider escalation disabled in tests' }),
   })
   return result[0].value
 }

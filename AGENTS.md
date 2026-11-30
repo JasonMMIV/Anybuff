@@ -70,6 +70,12 @@ module body; an in-bundle shim cannot satisfy common/env validation).
   reasoningEffort namespace injection.
 - `sdk/src/impl/local-database.ts` — hosted-backend stubs; run.ts imports from
   here, never from impl/database.ts.
+- `sdk/src/tools/read-url.ts` — `read_url` execution: HTTP fetch + HTML/JSON/
+  Markdown extraction, PDF text extraction (`pdf-text.ts`, unpdf/pdf.js, magic
+  byte beats content-type), local headless Chrome/Edge DOM rendering for SPA
+  shells (`headless-browser.ts`), and keyed provider extract escalation
+  (`web-fetch-providers.ts`). Local rendering wins; providers are the
+  Android/offline fallback (ADR-39).
 - `sdk/src/impl/model-catalog.ts` — PURE models.dev projection/index/lookup
   (compact tuple codec, provider host matching, exact-only ladder). Never
   imports fs/network.
