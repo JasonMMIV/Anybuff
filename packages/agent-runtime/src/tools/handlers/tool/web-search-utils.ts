@@ -194,52 +194,6 @@ export type WebSearchResult = {
   description: string
 }
 
-export function parseDuckDuckGoHtml(html: string): WebSearchResult[] {
-  const results: WebSearchResult[] = []
-  const anchor =
-    /<a\b[^>]*class=["'][^"']*result__a[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
-  let match: RegExpExecArray | null
-  while ((match = anchor.exec(html)) !== null) {
-    const rawHref = decodeHtmlEntities(match[1] ?? '')
-    const title = stripHtml(decodeHtmlEntities(match[2] ?? ''))
-    let url = rawHref
-    try {
-      const parsed = new URL(rawHref, 'https://html.duckduckgo.com')
-      url = parsed.searchParams.get('uddg') ?? parsed.href
-    } catch {
-      continue
-    }
-    if (!/^https?:\/\//i.test(url)) continue
-    const following = html.slice(anchor.lastIndex, anchor.lastIndex + 4_000)
-    const snippet = following.match(
-      /<(?:a|div)\b[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div)>/i,
-    )
-    results.push({
-      title,
-      url,
-      description: snippet
-        ? stripHtml(decodeHtmlEntities(snippet[1] ?? ''))
-        : '',
-    })
-  }
-  return results
-}
-
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#(\d+);/g, (_match, code: string) =>
-      String.fromCodePoint(Number(code)),
-    )
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code: string) =>
-      String.fromCodePoint(Number.parseInt(code, 16)),
-    )
-}
-
 /**
  * Strip HTML tags and decode common entities from an HTML string,
  * returning clean plain text suitable for LLM consumption.

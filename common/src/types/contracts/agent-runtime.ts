@@ -26,8 +26,18 @@ import type {
 import type { Logger } from './logger'
 import type { TraceWriter } from './trace'
 
-/** Selectable web search providers for the web_search tool (AnyBuff BYOK seam). */
-export type WebSearchProviderId = 'duckduckgo' | 'firecrawl' | 'tinyfish'
+/**
+ * Selectable web search providers for the web_search tool (AnyBuff BYOK seam).
+ * DuckDuckGo is retired: its HTML endpoint is behind an anti-bot wall, so it
+ * no longer returns usable results.
+ */
+export type WebSearchProviderId =
+  | 'firecrawl'
+  | 'anysearch'
+  | 'exa-mcp'
+  | 'brave'
+  | 'tavily'
+  | 'tinyfish'
 
 /**
  * Host-injected web search configuration. Keys travel via the run-options
@@ -35,10 +45,13 @@ export type WebSearchProviderId = 'duckduckgo' | 'firecrawl' | 'tinyfish'
  */
 export type WebSearchOptions = {
   provider: WebSearchProviderId
-  /** Tinyfish X-API-Key (required when provider is 'tinyfish'). */
-  tinyfishApiKey?: string
-  /** Firecrawl Bearer key; keyless works with lower per-IP limits. */
-  firecrawlApiKey?: string
+  /**
+   * Per-provider API keys (optional). Keyless providers — Firecrawl,
+   * AnySearch and Exa MCP — serve requests without an entry and only use the
+   * key for higher quota; Brave/Tavily/Tinyfish require one. Every configured
+   * key is forwarded so the fallback chain can use it, not just the primary's.
+   */
+  keys?: Partial<Record<WebSearchProviderId, string>>
 }
 
 /** Shared dependencies */
@@ -74,7 +87,7 @@ export type AgentRuntimeDeps = {
   traceWriter?: TraceWriter
   fetch: typeof globalThis.fetch
   /** Web search provider config for the web_search tool. Optional —
-   *  absent means DuckDuckGo defaults (upstream-compatible). */
+   *  absent means the Firecrawl default (keyless). */
   webSearch?: WebSearchOptions
 
   /**

@@ -23,7 +23,7 @@
  */
 
 import { describe, test, expect, afterAll } from 'bun:test'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { installHostEnv, hostKeyOverrides } from '../env'
@@ -133,7 +133,7 @@ describe('keyPersistence seam (Android headless host)', () => {
     expect(hostKeyOverrides()['p1']).toBeUndefined()
   })
 
-  test('searchApiKeys ride the same overlay (vault-key ids search-tinyfish / search-firecrawl)', async () => {
+  test('searchApiKeys ride the same overlay (vault-key ids search-<providerId>)', async () => {
     installWithSeam()
     const host = createHost()
     const save = (await host.dispatch('saveSettings', [
@@ -142,12 +142,13 @@ describe('keyPersistence seam (Android headless host)', () => {
         activeModel: 'p1/m1',
         reasoningEffort: 'default',
         approvalMode: 'balanced',
-        searchApiKeys: { tinyfish: 'tf-key' },
+        searchApiKeys: { tinyfish: 'tf-key', brave: 'brave-key' },
       },
     ])) as { ok: boolean; keyErrors?: string[] }
     expect(save.ok).toBe(true)
     expect(save.keyErrors).toBeUndefined()
     expect(hostKeyOverrides()['search-tinyfish']).toBe('tf-key')
+    expect(hostKeyOverrides()['search-brave']).toBe('brave-key')
 
     const state = (await host.dispatch('getState', [])) as {
       ok: boolean
@@ -155,6 +156,8 @@ describe('keyPersistence seam (Android headless host)', () => {
     }
     expect(state.ok).toBe(true)
     expect(state.result.settings.webSearchHasKey['tinyfish']).toBe(true)
+    expect(state.result.settings.webSearchHasKey['brave']).toBe(true)
+    expect(state.result.settings.webSearchHasKey['firecrawl']).toBe(false)
   })
 })
 
@@ -191,5 +194,49 @@ describe('no seam + no encryption: honest per-key errors, other fields still sav
     expect(state.result.settings.activeModel).toBe('p1/m2')
     expect(state.result.settings.approvalMode).toBe('allow-all')
     expect(state.result.settings.agentRouting['editor']?.model).toBe('p1/m2')
+  })
+})
+
+describe('retired web search providers', () => {
+  test('a persisted duckduckgo id falls back to the firecrawl default (no rewrite)', async () => {
+    const legacyDir = mkdtempSync(join(tmpdir(), 'host-core-legacy-search-'))
+    try {
+      installHostEnv({
+        paths: { dataDir: legacyDir, appDataDir: legacyDir, homeDir: legacyDir },
+        secrets: noEncryptionSecrets(),
+      })
+      const settingsFile = join(legacyDir, 'AnyBuff-app-settings.json')
+      writeFileSync(
+        settingsFile,
+        JSON.stringify({
+          providers,
+          activeModel: 'p1/m1',
+          webSearchProvider: 'duckduckgo',
+        }),
+        'utf-8'
+      )
+
+      const host = createHost()
+      const state = (await host.dispatch('getState', [])) as {
+        ok: boolean
+        result: {
+          settings: {
+            webSearchProvider: string
+            webSearchHasKey: Record<string, boolean>
+          }
+        }
+      }
+      expect(state.ok).toBe(true)
+      expect(state.result.settings.webSearchProvider).toBe('firecrawl')
+      expect(state.result.settings.webSearchHasKey['firecrawl']).toBe(false)
+
+      // Reading is a pure fallback: a retired id must not be rewritten.
+      const persisted = JSON.parse(readFileSync(settingsFile, 'utf-8')) as {
+        webSearchProvider?: string
+      }
+      expect(persisted.webSearchProvider).toBe('duckduckgo')
+    } finally {
+      rmSync(legacyDir, { recursive: true, force: true })
+    }
   })
 })

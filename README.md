@@ -56,9 +56,10 @@ Anthropic-compatible provider, and start chatting.
   steering entry — Ctrl/Cmd+Enter (or the Send now button) injects a plain-text
   draft into the running turn so the agent answers it at the next step boundary,
   while plain Enter keeps queueing the message for after the turn.
-- **Web search** — switchable providers: DuckDuckGo (default, keyless),
-  Firecrawl (keyless), Tinyfish (API key); automatic fallback when the active
-  provider is rate-limited.
+- **Web search** — switchable providers: Firecrawl (default, keyless),
+  AnySearch and Exa MCP (keyless, optional API key), Brave Search / Tavily /
+  Tinyfish (API key); automatic fallback when the active provider is
+  rate-limited.
 - **MCP servers** — manage stdio/http/sse servers in Settings, 3-tier
   `.agents/mcp.json` scan (project → parent → home), per-server target
   agents, DPAPI-encrypted inline tokens.

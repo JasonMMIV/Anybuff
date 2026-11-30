@@ -16,6 +16,7 @@ import {
   updateAgentRouting,
   updateRunGuardrails,
   saveSearchApiKey,
+  isWebSearchProviderId,
   setWebSearchProvider,
   setGlobalSkillsEnabled,
   type ProviderConfig,
@@ -152,7 +153,7 @@ export async function saveSettings(payload: SaveSettingsPayload): Promise<unknow
   }
   if (payload.searchApiKeys) {
     for (const [provider, key] of Object.entries(payload.searchApiKeys)) {
-      if (!key || (provider !== 'tinyfish' && provider !== 'firecrawl')) continue
+      if (!key || !isWebSearchProviderId(provider)) continue
       try {
         saveSearchApiKey(provider, key.trim())
       } catch (error) {
@@ -161,7 +162,7 @@ export async function saveSettings(payload: SaveSettingsPayload): Promise<unknow
     }
   }
   for (const provider of payload.deleteSearchKeys ?? []) {
-    if (provider !== 'tinyfish' && provider !== 'firecrawl') continue
+    if (!isWebSearchProviderId(provider)) continue
     try {
       saveSearchApiKey(provider, '')
     } catch (error) {

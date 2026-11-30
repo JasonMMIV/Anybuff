@@ -40,7 +40,26 @@ import { previewNotificationSound } from '../utils/notification-sounds'
 type ProviderType = 'openai-compatible' | 'anthropic-compatible'
 type SettingsTab = 'providers' | 'general' | 'theme' | 'routing' | 'agents' | 'search' | 'skills' | 'mcp' | 'capabilities' | 'about' | 'engine'
 
-type WebSearchProviderId = 'duckduckgo' | 'firecrawl' | 'tinyfish'
+type WebSearchProviderId =
+  | 'firecrawl'
+  | 'anysearch'
+  | 'exa-mcp'
+  | 'brave'
+  | 'tavily'
+  | 'tinyfish'
+
+const WEB_SEARCH_PROVIDER_IDS: readonly WebSearchProviderId[] = [
+  'firecrawl',
+  'anysearch',
+  'exa-mcp',
+  'brave',
+  'tavily',
+  'tinyfish'
+]
+
+function isWebSearchProviderId(value: string): value is WebSearchProviderId {
+  return (WEB_SEARCH_PROVIDER_IDS as readonly string[]).includes(value)
+}
 
 interface WebSearchProviderMeta {
   id: WebSearchProviderId
@@ -48,7 +67,60 @@ interface WebSearchProviderMeta {
   description: string
   requiresKey: boolean
   keyHint: string
+  docsUrl: string
 }
+
+/** Web search provider cards (ADR-17). Firecrawl is the keyless default. */
+const WEB_SEARCH_PROVIDERS: WebSearchProviderMeta[] = [
+  {
+    id: 'firecrawl',
+    label: 'Firecrawl',
+    description: 'Default. Free per-IP daily credits with no key; add a key for higher limits.',
+    requiresKey: false,
+    keyHint: 'Optional Firecrawl API key…',
+    docsUrl: 'https://www.firecrawl.dev/app/api-keys'
+  },
+  {
+    id: 'anysearch',
+    label: 'AnySearch',
+    description: 'Free with optional key (1,000 free calls/day with a key). Keyless works with a lower quota.',
+    requiresKey: false,
+    keyHint: 'Optional AnySearch API key…',
+    docsUrl: 'https://anysearch.com/console/api-keys'
+  },
+  {
+    id: 'exa-mcp',
+    label: 'Exa MCP',
+    description: "Exa's hosted MCP search endpoint. Keyless works with tighter limits (direct IPv4 required).",
+    requiresKey: false,
+    keyHint: 'Optional Exa API key…',
+    docsUrl: 'https://dashboard.exa.ai/api-keys'
+  },
+  {
+    id: 'brave',
+    label: 'Brave Search',
+    description: 'Independent web index with a free plan. Requires an API key.',
+    requiresKey: true,
+    keyHint: 'Enter Brave Search API key…',
+    docsUrl: 'https://api.search.brave.com/app/keys'
+  },
+  {
+    id: 'tavily',
+    label: 'Tavily',
+    description: 'Search API built for LLM agents; free monthly credits. Requires an API key.',
+    requiresKey: true,
+    keyHint: 'Enter Tavily API key…',
+    docsUrl: 'https://app.tavily.com/home'
+  },
+  {
+    id: 'tinyfish',
+    label: 'Tinyfish',
+    description: 'Free tier: 30 req/min, 500 req/hour. Requires an API key.',
+    requiresKey: true,
+    keyHint: 'Enter Tinyfish API key…',
+    docsUrl: 'https://agent.tinyfish.ai/api-keys'
+  }
+]
 
 /* ─── Skills tab types (skills plan D5) ────────────────── */
 
@@ -660,7 +732,9 @@ export default function SettingsModal({
     onCreateAgent()
   }
   // Web Search settings tab
-  const [webSearchProvider, setWebSearchProvider] = useState<WebSearchProviderId>('duckduckgo')
+  const [webSearchProvider, setWebSearchProvider] = useState<WebSearchProviderId>('firecrawl')
+  const activeSearchProvider =
+    WEB_SEARCH_PROVIDERS.find((p) => p.id === webSearchProvider) ?? WEB_SEARCH_PROVIDERS[0]!
   const [webSearchHasKey, setWebSearchHasKey] = useState<Record<string, boolean>>({})
   const [searchApiKeys, setSearchApiKeys] = useState<Record<string, string>>({})
   const [deleteSearchKeys, setDeleteSearchKeys] = useState<WebSearchProviderId[]>([])
@@ -802,7 +876,7 @@ export default function SettingsModal({
         { id: 'doc-writer', displayName: 'Doc Writer', spawnerPrompt: 'Writes documentation', scope: 'project', filePath: 'C:/project/.agents/doc-writer.ts' },
         { id: 'qa-agent', displayName: 'QA Agent', spawnerPrompt: 'Runs acceptance checks', scope: 'home', filePath: '~/.agents/qa-agent.ts' }
       ])
-      setWebSearchProvider('duckduckgo')
+      setWebSearchProvider('firecrawl')
       setMcpServers([
         {
           id: 'mcp-demo-context7',
@@ -864,7 +938,7 @@ export default function SettingsModal({
           Object.entries(s?.agentRouting ?? {}).map(([id, r]) => [id, { model: r.model, reasoningEffort: r.reasoningEffort ?? 'default' }])
         )
       )
-      setWebSearchProvider(s?.webSearchProvider ?? 'duckduckgo')
+      setWebSearchProvider(s?.webSearchProvider ?? 'firecrawl')
       setWebSearchHasKey(s?.webSearchHasKey ?? {})
       setGlobalSkillsEnabled(s?.globalSkillsEnabled ?? true)
       setGlobalSkillsEditable(s?.globalSkillsEditable ?? false)
@@ -958,10 +1032,10 @@ export default function SettingsModal({
         }
       }
       // Web-search keys share the same keychain under the host's vault-key
-      // convention (search-tinyfish / search-firecrawl, ADR-17).
+      // convention (search-<providerId>, ADR-17).
       const channelSearchKeys: Partial<Record<WebSearchProviderId, string>> = {}
       for (const [provider, v] of Object.entries(searchApiKeys)) {
-        if (!v.trim() || (provider !== 'tinyfish' && provider !== 'firecrawl')) continue
+        if (!v.trim() || !isWebSearchProviderId(provider)) continue
         if (nativeSaveKey) {
           const ok = await nativeSaveKey(`search-${provider}`, v.trim())
           if (!ok) {
@@ -972,7 +1046,7 @@ export default function SettingsModal({
         channelSearchKeys[provider as WebSearchProviderId] = v.trim()
       }
       for (const provider of deleteSearchKeys) {
-        if (provider !== 'tinyfish' && provider !== 'firecrawl') continue
+        if (!isWebSearchProviderId(provider)) continue
         if (nativeDeleteKey && !(await nativeDeleteKey(`search-${provider}`))) {
           keyErrors.push(`Could not remove the ${provider} key from the device keychain.`)
         }
@@ -2444,7 +2518,7 @@ export default function SettingsModal({
               {activeTab === 'agents' &&
                 'Manage local agents loaded from .agents/ directories in your project or home.'}
               {activeTab === 'search' &&
-                'Choose which provider the web_search tool uses. DuckDuckGo needs no key; Firecrawl works keyless; Tinyfish requires an API key.'}
+                'Choose which provider the web_search tool uses. Firecrawl (default), AnySearch and Exa MCP work keyless; Brave, Tavily and Tinyfish require an API key.'}
               {activeTab === 'skills' &&
                 'Install reusable instruction files the agent can load on demand. Global skills live in your home folder and work across every project.'}
               {activeTab === 'mcp' &&
@@ -3250,31 +3324,13 @@ export default function SettingsModal({
                   <span>Search Provider</span>
                 </div>
                 <p className="hint">
-                  Pick which backend the <code>web_search</code> tool uses for the agent. Deep research
-                  workloads can trip DuckDuckGo rate limits — Firecrawl and Tinyfish are alternatives.
+                  Pick which backend the <code>web_search</code> tool uses for the agent. Firecrawl is the
+                  keyless default; when the active provider is rate-limited the tool falls back through the
+                  other configured providers automatically.
                 </p>
 
                 <div className="websearch-provider-list">
-                  {[
-                    {
-                      id: 'duckduckgo' as WebSearchProviderId,
-                      label: 'DuckDuckGo',
-                      description: 'No API key needed. Free but rate-limited under heavy usage.',
-                      requiresKey: false
-                    },
-                    {
-                      id: 'firecrawl' as WebSearchProviderId,
-                      label: 'Firecrawl (Keyless)',
-                      description: 'Free per-IP daily credits with no key. Add a key for higher limits.',
-                      requiresKey: false
-                    },
-                    {
-                      id: 'tinyfish' as WebSearchProviderId,
-                      label: 'Tinyfish',
-                      description: 'Free tier: 30 req/min, 500 req/hour. Requires an API key.',
-                      requiresKey: true
-                    }
-                  ].map((p) => {
+                  {WEB_SEARCH_PROVIDERS.map((p) => {
                     const isActive = webSearchProvider === p.id
                     const hasKey = Boolean(webSearchHasKey[p.id] || searchApiKeys[p.id])
                     return (
@@ -3313,32 +3369,29 @@ export default function SettingsModal({
                 </div>
               </div>
 
-              {(webSearchProvider === 'tinyfish' || webSearchProvider === 'firecrawl') && (
-                <div className="settings-section-card" style={{ marginTop: '14px' }}>
-                  <div className="settings-section-head">
-                    <span>
-                      {webSearchProvider === 'tinyfish' ? 'Tinyfish API Key' : 'Firecrawl API Key (Optional)'}
-                    </span>
-                  </div>
-                  {webSearchProvider === 'tinyfish' ? (
-                    <p className="hint">
-                      Get a free key at{' '}
-                      <a
-                        href="https://agent.tinyfish.ai/api-keys"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="about-link"
-                      >
-                        agent.tinyfish.ai/api-keys
-                      </a>
-                      . Stored encrypted in your OS keychain (DPAPI).
-                    </p>
-                  ) : (
-                    <p className="hint">
-                      Optional. Keyless mode works but shares Firecrawl's free per-IP daily credits. Add a key
-                      for higher rate limits. Stored encrypted in your OS keychain (DPAPI).
-                    </p>
-                  )}
+              <div className="settings-section-card" style={{ marginTop: '14px' }}>
+                <div className="settings-section-head">
+                  <span>
+                    {activeSearchProvider.requiresKey
+                      ? `${activeSearchProvider.label} API Key`
+                      : `${activeSearchProvider.label} API Key (Optional)`}
+                  </span>
+                </div>
+                <p className="hint">
+                  {activeSearchProvider.requiresKey
+                    ? 'Required for this provider. '
+                    : 'Optional — keyless requests share the provider’s free anonymous quota. '}
+                  Get a key at{' '}
+                  <a
+                    href={activeSearchProvider.docsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="about-link"
+                  >
+                    {activeSearchProvider.docsUrl.replace(/^https?:\/\//, '')}
+                  </a>
+                  . Stored encrypted in your OS keychain (DPAPI).
+                </p>
                   <div className="settings-field-group">
                     <div className="url-row">
                       <input
@@ -3350,9 +3403,7 @@ export default function SettingsModal({
                         placeholder={
                           webSearchHasKey[webSearchProvider]
                             ? '•••••••••••••••• (leave empty to keep)'
-                            : webSearchProvider === 'tinyfish'
-                              ? 'Enter Tinyfish API key…'
-                              : 'Optional Firecrawl API key…'
+                            : activeSearchProvider.keyHint
                         }
                         spellCheck={false}
                       />
@@ -3377,7 +3428,6 @@ export default function SettingsModal({
                     </div>
                   </div>
                 </div>
-              )}
             </div>
           )}
 

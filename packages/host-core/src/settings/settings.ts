@@ -155,8 +155,35 @@ export interface AgentRoute {
   reasoningEffort?: ReasoningEffort
 }
 
-/** Selectable web search providers (mirrors the SDK's WebSearchProviderId). */
-export type WebSearchProviderId = 'duckduckgo' | 'firecrawl' | 'tinyfish'
+/** Selectable web search providers (mirrors the SDK's WebSearchProviderId).
+ *  DuckDuckGo is retired: its HTML endpoint is behind an anti-bot wall. */
+export type WebSearchProviderId =
+  | 'firecrawl'
+  | 'anysearch'
+  | 'exa-mcp'
+  | 'brave'
+  | 'tavily'
+  | 'tinyfish'
+
+/** Every selectable provider, in fallback priority order (ADR-17). */
+export const WEB_SEARCH_PROVIDER_IDS: readonly WebSearchProviderId[] = [
+  'firecrawl',
+  'anysearch',
+  'exa-mcp',
+  'brave',
+  'tavily',
+  'tinyfish'
+]
+
+/** Narrow an arbitrary value (renderer payload / legacy settings file). */
+export function isWebSearchProviderId(
+  value: unknown
+): value is WebSearchProviderId {
+  return (
+    typeof value === 'string' &&
+    (WEB_SEARCH_PROVIDER_IDS as readonly string[]).includes(value)
+  )
+}
 
 export interface AppSettings {
   providers: ProviderConfig[]
@@ -206,7 +233,7 @@ interface PersistedSettings {
   encryptedKeys?: Record<string, string> // providerId -> base64 encrypted key
   projects?: ProjectRecord[]
   agentRouting?: Record<string, AgentRoute>
-  /** Active web search provider (default duckduckgo). */
+  /** Active web search provider (default firecrawl). */
   webSearchProvider?: WebSearchProviderId
   /** Global-skills scan opt-in (default true; omitted = legacy → true). */
   globalSkillsEnabled?: boolean
@@ -330,7 +357,7 @@ function defaultSettings(): PersistedSettings {
     reasoningEffort: 'default',
     approvalMode: 'balanced',
     projects: [],
-    webSearchProvider: 'duckduckgo',
+    webSearchProvider: 'firecrawl',
     globalSkillsEnabled: true,
     maxAgentSteps: 0,
     costMode: 'normal'
@@ -380,8 +407,10 @@ export function loadSettings(): PersistedSettings {
         Object.entries(parsed.agentRouting).filter(([, v]) => v && typeof v.model === 'string' && v.model.trim())
       )
     }
-    // Web search provider (default duckduckgo; validate against the known set)
-    if (parsed.webSearchProvider === 'firecrawl' || parsed.webSearchProvider === 'tinyfish' || parsed.webSearchProvider === 'duckduckgo') {
+    // Web search provider (default firecrawl; validate against the known set).
+    // A retired id (e.g. a legacy `duckduckgo`) fails this guard and falls
+    // back to the Firecrawl default — no migration write needed.
+    if (isWebSearchProviderId(parsed.webSearchProvider)) {
       base.webSearchProvider = parsed.webSearchProvider
     }
     // Global skills opt-in (default true; explicit boolean wins — a corrupt
@@ -750,31 +779,33 @@ export function getAppSettings(): AppSettings {
     providerHasKey,
     projects: s.projects ?? [],
     agentRouting: s.agentRouting ?? {},
-    webSearchProvider: s.webSearchProvider ?? 'duckduckgo',
+    webSearchProvider: s.webSearchProvider ?? 'firecrawl',
     globalSkillsEnabled: s.globalSkillsEnabled ?? true,
     globalSkillsEditable: globalSkillsScope() === 'managed',
     maxAgentSteps: s.maxAgentSteps ?? 0,
     costMode: s.costMode ?? 'normal',
     modelCatalogOnline: s.modelCatalogOnline !== false,
     reasoningLadders: buildReasoningLadders(s.providers),
-    webSearchHasKey: {
-      duckduckgo: false,
-      firecrawl: getSearchApiKey('firecrawl') !== undefined,
-      tinyfish: getSearchApiKey('tinyfish') !== undefined
-    }
+    webSearchHasKey: Object.fromEntries(
+      WEB_SEARCH_PROVIDER_IDS.map((id) => [
+        id,
+        decryptSearchKey(s, id) !== undefined
+      ])
+    ) as Record<WebSearchProviderId, boolean>
   }
 }
 
-/** Search-provider key storage id (DPAPI, ADR-11). Distinct from model keys. */
+/** Search-provider key storage id (DPAPI, ADR-11). Distinct from model keys.
+ *  Every provider may hold a key: Firecrawl/AnySearch/Exa MCP use theirs for
+ *  higher quota, Brave/Tavily/Tinyfish require one. */
 function searchKeyId(provider: WebSearchProviderId): string | null {
-  if (provider === 'firecrawl') return 'search-firecrawl'
-  if (provider === 'tinyfish') return 'search-tinyfish'
-  return null
+  return isWebSearchProviderId(provider) ? `search-${provider}` : null
 }
 
 /**
- * Save a web search provider's API key (Tinyfish / Firecrawl). Empty string
- * deletes it. DPAPI is mandatory (ADR-11) — identical policy to model keys.
+ * Save a web search provider's API key (ADR-17: every provider may hold one —
+ * optional for Firecrawl/AnySearch/Exa MCP, required for the rest). Empty
+ * string deletes it. DPAPI is mandatory (ADR-11) — same policy as model keys.
  */
 export function saveSearchApiKey(provider: WebSearchProviderId, apiKey: string): void {
   const id = searchKeyId(provider)
@@ -805,8 +836,15 @@ export function saveSearchApiKey(provider: WebSearchProviderId, apiKey: string):
   saveSettings(s)
 }
 
-/** Decrypt a stored web search provider API key (undefined when absent). */
-export function getSearchApiKey(provider: WebSearchProviderId): string | undefined {
+/**
+ * Decrypt one search key out of an already-loaded settings snapshot.
+ * getAppSettings / getWebSearchConfig need several keys at once, so they load
+ * the file once instead of re-reading and re-parsing it per provider.
+ */
+function decryptSearchKey(
+  s: PersistedSettings,
+  provider: WebSearchProviderId
+): string | undefined {
   const id = searchKeyId(provider)
   if (!id) return undefined
   // In-memory overlay first (Android: Keystore values hydrated at boot, or
@@ -814,7 +852,6 @@ export function getSearchApiKey(provider: WebSearchProviderId): string | undefin
   // getProviderApiKey).
   const overlay = hostKeyOverrides()[id]
   if (overlay !== undefined) return overlay
-  const s = loadSettings()
   const enc = s.encryptedKeys?.[id]
   if (!enc) return undefined
   if (enc.startsWith('plain:')) {
@@ -826,6 +863,17 @@ export function getSearchApiKey(provider: WebSearchProviderId): string | undefin
   } catch {
     return undefined
   }
+}
+
+/** Decrypt a stored web search provider API key (undefined when absent).
+ *  Kept for the public host surface: resolves the overlay before touching
+ *  disk, so Android's Keystore-backed overlay never pays for a settings read. */
+export function getSearchApiKey(provider: WebSearchProviderId): string | undefined {
+  const id = searchKeyId(provider)
+  if (!id) return undefined
+  const overlay = hostKeyOverrides()[id]
+  if (overlay !== undefined) return overlay
+  return decryptSearchKey(loadSettings(), provider)
 }
 
 /** Generic DPAPI vault helper (ADR-11) — used by MCP server inline secrets. Empty value deletes. */
@@ -862,23 +910,25 @@ export function getSecret(key: string): string | undefined {
  */
 export function getWebSearchConfig(): {
   provider: WebSearchProviderId
-  tinyfishApiKey?: string
-  firecrawlApiKey?: string
+  keys: Partial<Record<WebSearchProviderId, string>>
 } {
   const s = loadSettings()
-  const provider = s.webSearchProvider ?? 'duckduckgo'
-  // Always forward both stored keys, not just the active provider's: the
-  // DuckDuckGo 403/429 auto-fallback runs through Firecrawl, so a saved
-  // Firecrawl key must be available even when the primary provider is DDG.
-  return {
-    provider,
-    tinyfishApiKey: getSearchApiKey('tinyfish'),
-    firecrawlApiKey: getSearchApiKey('firecrawl')
+  const provider = s.webSearchProvider ?? 'firecrawl'
+  // Always forward every stored key, not just the active provider's: the
+  // fallback chain (ADR-17) may switch to any of them mid-request, so a saved
+  // key must be available even when the primary provider differs.
+  const keys: Partial<Record<WebSearchProviderId, string>> = {}
+  for (const id of WEB_SEARCH_PROVIDER_IDS) {
+    const key = decryptSearchKey(s, id)
+    if (key) keys[id] = key
   }
+  return { provider, keys }
 }
 
 /** Set the active web search provider. */
 export function setWebSearchProvider(provider: WebSearchProviderId): void {
+  // Renderer payloads are untrusted input; never persist a retired/unknown id.
+  if (!isWebSearchProviderId(provider)) return
   const s = loadSettings()
   s.webSearchProvider = provider
   saveSettings(s)

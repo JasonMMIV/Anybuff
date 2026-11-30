@@ -13,7 +13,7 @@
  *    tool call is one of these" (upstream commit 97178a8d6) — would end the
  *    turn the moment the root agent used one, stranding the user mid-task.
  *    Upstream's own agent definitions never grant them; keep it that way.
- * 2. Add native web_search to the primary coding agent (DuckDuckGo,
+ * 2. Add native web_search to the primary coding agent (Firecrawl default,
  *    built into agent-runtime, no key needed).
  * 3. Append the "invisible files" prompt-discipline section (the context tree
  *    omits gitignored paths).

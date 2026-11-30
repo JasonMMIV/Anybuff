@@ -166,8 +166,7 @@ export const handleWebSearch = (async (params: {
     // timeout would cap the whole fallback chain and starve the fallbacks.
     const searchResult = await executeWebSearch(query, depth ?? 'standard', signal, {
       provider: webSearch?.provider,
-      tinyfishApiKey: webSearch?.tinyfishApiKey,
-      firecrawlApiKey: webSearch?.firecrawlApiKey,
+      keys: webSearch?.keys,
     })
 
     if ('error' in searchResult) {
