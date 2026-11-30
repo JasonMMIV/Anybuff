@@ -44,6 +44,12 @@ export interface TaskMessage {
   createdAt?: number
   /** Epoch ms when the message completed (assistant: turn finished). */
   updatedAt?: number
+  /**
+   * The model id (`provider/model`) that completed this assistant message —
+   * stamped from the run's effective model when the finish event arrives, so
+   * the message footer can show which model produced the answer.
+   */
+  model?: string
   /** ADR-30 mid-turn steering: mailbox push id of the row the sendNow echo
    *  wrote (retractable when the run settles without draining the entry). */
   steeringId?: string

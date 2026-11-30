@@ -1047,6 +1047,11 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
       emit({ type: 'error', message: `Custom agents failed to load: ${agentLoadError instanceof Error ? agentLoadError.message : String(agentLoadError)}` })
     }
     const currentSettings = loadSettings()
+    // The main agent's model for THIS run: agent route → task-scoped selection
+    // → global default (resolveRoutedModelForRun precedence). Stamped onto the
+    // finish event (and transcript) so the message footer can show which model
+    // completed the turn's answer.
+    const effectiveModel = resolveRoutedModelForRun(currentSettings, agentId, runModel)
 
     let attempt = 0
     while (true) {
@@ -1205,6 +1210,7 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
           const normalized = normalizeEvent(event)
           if (normalized.type !== 'ignored') {
             if (isSilentAgentEvent(normalized)) return
+            if (normalized.type === 'finish' && effectiveModel) normalized.model = effectiveModel
             applyEvent(taskId, normalized)
             emit(normalized)
           }

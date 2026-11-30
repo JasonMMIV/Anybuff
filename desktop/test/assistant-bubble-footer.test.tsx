@@ -1,12 +1,13 @@
 /**
  * Final-answer footer contract: only the turn's final assistant bubble owns the
- * timestamp + copy footer. Transitional narration between tool calls renders
- * no footer at all (see BodyNode.isFinal in utils/chat-groups).
+ * model + timestamp + copy footer. Transitional narration between tool calls
+ * renders no footer at all (see BodyNode.isFinal in utils/chat-groups).
  */
 
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AssistantBubble } from '../src/renderer/src/components/ChatMessage'
+import { buildChatNodes, type BodyNode } from '../src/renderer/src/utils/chat-groups'
 
 const TS = Date.UTC(2026, 10, 7, 12, 0, 0)
 
@@ -55,5 +56,46 @@ describe('AssistantBubble footer', () => {
     expect(html).toContain('msg-footer')
     expect(html).toContain('msg-time')
     expect(html).not.toContain('title="Copy"')
+  })
+
+  test('the model chip renders bare (provider prefix stripped) before the timestamp', () => {
+    const nodes = buildChatNodes(
+      [
+        { kind: 'user', text: 'Fix the divide guard' },
+        { kind: 'assistant', text: 'Done.', ts: TS, model: 'openai/gpt-5.5' },
+      ],
+      { streaming: false },
+    )
+    const body = nodes.find((n): n is BodyNode => n.type === 'body')
+    expect(body?.model).toBe('openai/gpt-5.5')
+    expect(body?.isFinal).toBe(true)
+
+    const html = renderToStaticMarkup(
+      <AssistantBubble
+        text="Done."
+        streaming={false}
+        ts={TS}
+        model="openai/gpt-5.5"
+        isFinal
+      />,
+    )
+    expect(html).toContain('msg-model')
+    // Bare model name only — the provider prefix must be stripped.
+    expect(html).toContain('gpt-5.5')
+    expect(html).not.toContain('openai/gpt-5.5')
+    expect(html.indexOf('msg-model')).toBeLessThan(html.indexOf('msg-time'))
+  })
+
+  test('messages without a model stamp render no model chip', () => {
+    const html = renderToStaticMarkup(
+      <AssistantBubble
+        text="Done."
+        streaming={false}
+        ts={TS}
+        isFinal
+      />,
+    )
+    expect(html).toContain('msg-time')
+    expect(html).not.toContain('msg-model')
   })
 })

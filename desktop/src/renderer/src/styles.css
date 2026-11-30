@@ -7412,6 +7412,16 @@ select option {
   line-height: 1;
 }
 
+/* 訊息 footer 模型名稱：完成該則訊息的模型（去掉 provider 前綴），與時間戳同組
+   hover 浮現；固定留 4px 間距（後方接時間戳或按鈕）。 */
+.msg-model {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  line-height: 1;
+  margin-right: 4px;
+}
+
 /* 時間與其後按鈕之間留較寬間距（.msg-actions 的 gap 2px 是按鈕之間的距離） */
 .msg-time:has(+ .mini-btn) {
   margin-right: 4px;

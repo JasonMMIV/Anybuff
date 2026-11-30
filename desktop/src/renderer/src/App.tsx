@@ -126,7 +126,8 @@ interface UiSettings {
 
 type ChatItem =
   | { kind: 'user'; text: string; ts?: number; /** ADR-30: push id of a live "Send now" echo (retractable). */ steeringId?: string }
-  | { kind: 'assistant'; text: string; reasoning?: string; ts?: number }
+  /** model: 完成該則訊息的模型 id（host 在 finish 事件蓋戳，footer 顯示用）。 */
+  | { kind: 'assistant'; text: string; reasoning?: string; ts?: number; model?: string }
   | { kind: 'tool'; tool: ToolItem }
   | { kind: 'file-changes'; files: FileChange[] }
   | { kind: 'compaction'; text: string }
@@ -1901,7 +1902,12 @@ export default function App() {
           for (let i = next.length - 1; i >= 0; i--) {
             const item = next[i]
             if (item.kind === 'assistant') {
-              next[i] = { ...item, ts: completedAt }
+              next[i] = {
+                ...item,
+                ts: completedAt,
+                // The completing run's model rides the finish event (host stamp).
+                ...(event.model ? { model: event.model } : {}),
+              }
               break
             }
           }
@@ -5394,6 +5400,7 @@ export default function App() {
                               text={node.text}
                               plan={node.plan}
                               ts={node.ts}
+                              model={node.model}
                               streaming={node.streaming}
                               isFinal={node.isFinal && !node.streaming}
                             />

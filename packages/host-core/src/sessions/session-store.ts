@@ -24,10 +24,14 @@ import { isContextOverflowMessage } from '@codebuff/sdk'
  * reloading the renderer can never lose history.
  */
 
-/** Mirrors the renderer's UiEvent shape (structural subset). */
+/**
+ * Mirrors the renderer's UiEvent shape (structural subset). `model` stays —
+ * the finish event carries the run's effective model so applyEvent can stamp
+ * it onto the assistant message that just completed.
+ */
 export type StoreEvent = Omit<
   import('../contracts/types').UiEvent,
-  'taskId' | 'action' | 'used' | 'max' | 'totalCost' | 'queryInput' | 'queryIndex' | 'raw' | 'attempt' | 'maxAttempts' | 'nextAt' | 'model'
+  'taskId' | 'action' | 'used' | 'max' | 'totalCost' | 'queryInput' | 'queryIndex' | 'raw' | 'attempt' | 'maxAttempts' | 'nextAt'
 > & {
   changedFiles?: FileChange[]
   todos?: { task: string; completed: boolean }[]
@@ -285,6 +289,9 @@ export function applyEvent(taskId: string, ev: StoreEvent): void {
         const last = entry.transcript[i]
         if (last.kind === 'assistant') {
           last.updatedAt = completedAt
+          // The run's effective model (stamped on the finish event by start-run):
+          // the footer shows which model completed this message.
+          if (typeof ev.model === 'string' && ev.model) last.model = ev.model
           break
         }
       }

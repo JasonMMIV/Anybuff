@@ -651,6 +651,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   plan: planProp,
   streaming,
   ts,
+  model,
   isFinal = true
 }: {
   text: string
@@ -660,7 +661,9 @@ export const AssistantBubble = memo(function AssistantBubble({
   plan?: string
   streaming: boolean
   ts?: number
-  /** Only the turn's final answer owns the footer (timestamp + copy);
+  /** 完成該則訊息的模型 id（`provider/model`）— footer 顯示去掉 provider 前綴的模型名。 */
+  model?: string
+  /** Only the turn's final answer owns the footer (model + timestamp + copy);
    *  transitional narration between tool calls renders neither
    *  (chat-groups marks it via BodyNode.isFinal). */
   isFinal?: boolean
@@ -695,6 +698,8 @@ export const AssistantBubble = memo(function AssistantBubble({
           <span className="msg-footer" onClick={(e) => e.stopPropagation()}>
             {/* 時間戳與複製按鈕同一組：整組 hover 才顯現（見 .msg-actions） */}
             <span className="msg-actions">
+              {/* 順序：模型名稱 → 時間 → 複製按鈕；模型名顯示去掉 provider 前綴的名字 */}
+              {model && <span className="msg-model">{model.split('/').pop() || model}</span>}
               {ts && <span className="msg-time">{formatMsgTime(ts)}</span>}
               {showCopy && (
                 <button className="mini-btn" title="Copy" onClick={() => copyText(mainText)}>

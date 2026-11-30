@@ -33,6 +33,8 @@ export interface GroupableChatItem {
   text?: string
   reasoning?: string
   ts?: number
+  /** 完成該則訊息的模型 id（`provider/model`）— footer 顯示用，與 ts 同源（finish 戳記）。 */
+  model?: string
   /** Tool rows only — read for the live (`Working…`) verdict. */
   tool?: { status?: string }
 }
@@ -69,6 +71,8 @@ export type BodyNode = {
   plan?: string
   streaming: boolean
   ts?: number
+  /** 模型 id（footer 顯示）：host finish 戳記，只落在回合的最後一則 assistant 上。 */
+  model?: string
   /**
    * True for the turn's final prose block — no tool call follows it. Only this
    * bubble owns the copy button; transitional narration between tool calls
@@ -187,6 +191,7 @@ export function buildChatNodes<T extends GroupableChatItem>(
           plan: parsed.plan,
           streaming: opts.streaming && isLast,
           ts: item.ts,
+          model: item.model,
           isFinal: false,
         })
         closeGroup()
