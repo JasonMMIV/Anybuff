@@ -203,6 +203,21 @@ Setup:
 
 After the matrix, stop all runs, close the app and confirm no `run_terminal_command` child processes remain. For the known same-project trade-offs (lost updates, whole-worktree revert, file hooks on a half-edited tree), record the observed behaviour in the release notes rather than treating it as a test failure; ADR-38 delegates that risk to the user.
 
+## Conversation navigation & mini map (desktop manual check)
+
+Pure logic is covered by `desktop/test/chat-nav.test.ts` (preview flattening, turn pairing, waypoint stepping); the gesture layer needs a real window.
+
+| # | Case | Steps | Expected |
+| --- | --- | --- | --- |
+| 1 | Reveal / hide | Scroll a long conversation with the wheel, then stop. | The five-button stack slides in at the vertical centre of the transcript's right edge and fades out ~2.6 s after scrolling stops; resting the pointer on it holds it open. |
+| 2 | Scrollbar / keyboard | Drag the scrollbar or press PageUp/PageDown inside the transcript. | The stack reveals as well (reveal is driven by scrolling, not only by wheel events). Auto-follow while a reply streams must not flash it. |
+| 3 | Prev / next question | Click chevron-up / chevron-down repeatedly, then scroll manually and repeat. | Each click lands on the neighbouring user question near the top of the view; past either end it goes to the very top/bottom. A manual scroll rebases the anchor to what is on screen. |
+| 4 | Mini map | Open the middle (table-of-contents) button. | The panel opens to the left of the rail, vertically centred with it; one row per turn (question + final-answer preview, reasoning and `<system>` metadata stripped), opened on the newest turns; Escape or a click outside closes it. |
+| 5 | Jump | Click an older mini-map row. | The popover closes, the transcript scrolls to that turn and briefly highlights it; a collapsed `Worked` group covering the row expands. |
+| 6 | Preference | Settings → General → Conversation Navigation off, then restart. | The stack never appears; the choice persists (`AnyBuff-chat-nav` in renderer localStorage, default on). |
+| 7 | Conversation switch | With the mini map open, switch tabs / tasks. | The popover closes; no stale rows or reading anchor leak into the new conversation. |
+| 8 | Android WebView | Repeat 1–5 with touch scrolling. | 36 px targets, popover capped at 45 vh, no overlap with the composer or the queue dock. |
+
 ## CLI tmux Testing
 
 For testing CLI behavior via tmux, use the helper scripts in `scripts/tmux/`. These handle bracketed paste mode and session logging automatically. Session data is saved to `debug/tmux-sessions/` in YAML format and can be viewed with `bun scripts/tmux/tmux-viewer/index.tsx`. See `scripts/tmux/README.md` for details.

@@ -7,6 +7,7 @@ import AgentWizardModal from './components/AgentWizardModal'
 import ErrorBoundary from './components/ErrorBoundary'
 import Composer, { type AgentMode, type AgentMentionInfo, type Attachment, type ComposerHandle, type SkillInfo } from './components/Composer'
 import MessageQueuePanel, { type QueuedMessage } from './components/MessageQueuePanel'
+import ChatNav, { type ChatNavHandle } from './components/ChatNav'
 import ReviewScopePanel from './components/ReviewScopePanel'
 import CompactConfirmModal from './components/CompactConfirmModal'
 import DiagnosticsModal from './components/DiagnosticsModal'
@@ -33,6 +34,7 @@ import {
 import { AssistantBubble, ThoughtBlock, TodoCard, ToolCard, UserBubble, type TodoTodo, type ToolItem } from './components/ChatMessage'
 import { ProcessGroup, ThinkingDots } from './components/ProcessGroup'
 import { buildChatNodes, findProcessGroup, isGroupOpen } from './utils/chat-groups'
+import { buildChatMap, resolveWaypoint, stepWaypoint, userWaypoints, type ChatMapRow } from './utils/chat-nav'
 import { compactionNote } from './utils/compaction-note'
 import { findToolResultIndex, sweepRunningCards } from './utils/tool-events'
 import {
@@ -176,6 +178,9 @@ const MAX_PROMPT_HEIGHT = 160
 
 /** Mobile/WebView cap on in-view conversation items (see the trim effect). */
 const MAX_MOBILE_CHAT_ITEMS = 300
+
+/** Viewport offset (px) treated as the reader's "current question" line. */
+const NAV_READING_LINE_PX = 32
 
 /** Human-readable banner text per failure reason. */
 function resumeBannerText(reason: string | undefined): string {
@@ -579,6 +584,18 @@ export default function App() {
   const [queuePausedKeys, setQueuePausedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [prompt, setPrompt] = useState('')
   const [chatItems, setChatItems] = useState<ChatItem[]>([])
+  // Conversation navigation + mini map (OmniChat parity): renderer-local
+  // preference beside the theme keys; the panel reveals on scroll gestures.
+  const [chatNavButtons, setChatNavButtons] = useState<boolean>(
+    () => localStorage.getItem('AnyBuff-chat-nav') !== '0'
+  )
+  /** Imperative reveal handle — wheel events must not re-render the timeline. */
+  const chatNavRef = useRef<ChatNavHandle | null>(null)
+  const [miniMapOpen, setMiniMapOpen] = useState(false)
+  /** chatItems index of the question the last prev/next jump landed on. */
+  const navAnchorUserRef = useRef<number | null>(null)
+  /** Programmatic nav scrolls fire onScroll too — give them an anchor grace window. */
+  const navScrollUntilRef = useRef(0)
   const [events, setEvents] = useState<UiEvent[]>([])
   /** Gap #14 重新定案：檔案點擊預覽改為浮動視窗（取代右欄內嵌 <pre>）。 */
   const [previewFile, setPreviewFile] = useState<{ path: string; name: string } | null>(null)
@@ -1074,6 +1091,11 @@ export default function App() {
     localStorage.setItem('AnyBuff-color-theme', colorTheme)
   }, [colorTheme])
 
+  // Conversation navigation preference (renderer-local, like the theme keys)
+  useEffect(() => {
+    localStorage.setItem('AnyBuff-chat-nav', chatNavButtons ? '1' : '0')
+  }, [chatNavButtons])
+
   // Window maximize state (frameless title bar)
   useEffect(() => {
     if (isPreview) return
@@ -1521,11 +1543,26 @@ export default function App() {
     })
   }, [chatItems.length])
 
+  /**
+   * Slide the navigation panel in. This only runs for real user gestures, so
+   * it also hands the reading anchor back to the viewport (a manual scroll
+   * invalidates the last prev/next jump).
+   */
+  const revealChatNav = useCallback(() => {
+    navAnchorUserRef.current = null
+    chatNavRef.current?.reveal()
+  }, [])
+
   const handleChatScroll = useCallback(() => {
     const el = chatScrollRef.current
     if (!el) return
-    autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-  }, [])
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+    autoScrollRef.current = nearBottom
+    // Reading history reveals the stack whichever way the reader scrolls
+    // (wheel, scrollbar drag, keys). Bottom-follow, restored positions and the
+    // app's own nav jumps are excluded by the bottom check + grace window.
+    if (!nearBottom && Date.now() > navScrollUntilRef.current) revealChatNav()
+  }, [revealChatNav])
 
   // Tick while an auto-retry countdown is visible so its seconds stay live.
   // (The #22 elapsed timer is a self-contained component with its own 1s
@@ -4671,11 +4708,26 @@ export default function App() {
     setOpenGroups((prev) => ({ ...prev, [key]: !isGroupOpen(prev[key], live) }))
   }, [])
   const chatNodes = useMemo(() => buildChatNodes(chatItems, { streaming }), [chatItems, streaming])
+  // Mini map turns (question + answer preview); built only while the map is
+  // open — a streaming conversation recomputes on every delta.
+  const chatMapRows = useMemo(
+    () => (miniMapOpen ? buildChatMap(chatItems) : []),
+    [chatItems, miniMapOpen]
+  )
+  const chatUserWaypoints = useMemo(() => userWaypoints(chatItems), [chatItems])
   // Group keys are index-based — one conversation's expansion must never leak
   // into another (task switch, project switch, New Task).
   const viewIdentity = activeViewTaskId ?? historyTask?.id ?? 'draft'
   useEffect(() => {
     setOpenGroups({})
+  }, [viewIdentity])
+  // Navigation state is per conversation: never carry a mini map or a reading
+  // anchor across a task/tab switch, and let the restored scroll position land
+  // before scroll events may reveal the stack.
+  useEffect(() => {
+    setMiniMapOpen(false)
+    navAnchorUserRef.current = null
+    navScrollUntilRef.current = Date.now() + 600
   }, [viewIdentity])
 
   // Opening a task consumes its background-completion dot.
@@ -4739,6 +4791,75 @@ export default function App() {
       clearTimeout(timer)
     }
   }, [pendingJump, jumpToRow])
+
+  /** Scroll a timeline row to the top of the conversation view. */
+  const scrollChatRowToTop = useCallback((index: number): boolean => {
+    const el = chatScrollRef.current
+    const row = msgRefs.current[index]
+    if (!el || !row || !row.isConnected) return false
+    const box = el.getBoundingClientRect()
+    const top = el.scrollTop + row.getBoundingClientRect().top - box.top - 12
+    el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    return true
+  }, [])
+
+  const scrollChatToTop = useCallback(() => {
+    navAnchorUserRef.current = null
+    chatScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [])
+
+  const scrollChatToBottom = useCallback(() => {
+    navAnchorUserRef.current = null
+    autoScrollRef.current = true
+    const el = chatScrollRef.current
+    el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [])
+
+  /**
+   * Previous / next user question (OmniChat jumpToPrevious/NextQuestion).
+   * Chains from the last jump, otherwise from the question above the reading
+   * line; with no earlier/later question it falls back to top/bottom.
+   */
+  const navToQuestion = useCallback(
+    (dir: -1 | 1) => {
+      const el = chatScrollRef.current
+      if (!el || chatUserWaypoints.length === 0) return
+      let currentPos =
+        navAnchorUserRef.current != null ? chatUserWaypoints.indexOf(navAnchorUserRef.current) : -1
+      if (currentPos < 0) {
+        const readingLine = el.getBoundingClientRect().top + NAV_READING_LINE_PX
+        const tops = chatUserWaypoints.map(
+          (index) => msgRefs.current[index]?.getBoundingClientRect().top ?? null
+        )
+        currentPos = resolveWaypoint(tops, readingLine)
+      }
+      const targetPos = stepWaypoint(currentPos, dir, chatUserWaypoints.length)
+      if (targetPos == null) {
+        if (dir < 0) scrollChatToTop()
+        else scrollChatToBottom()
+        return
+      }
+      const target = chatUserWaypoints[targetPos]
+      navAnchorUserRef.current = target
+      navScrollUntilRef.current = Date.now() + 900
+      chatNavRef.current?.reveal()
+      if (!scrollChatRowToTop(target)) setPendingJump({ index: target })
+    },
+    [chatUserWaypoints, scrollChatToTop, scrollChatToBottom, scrollChatRowToTop]
+  )
+
+  /** Mini-map row pick: reuse the search-jump path (group expansion + flash). */
+  const jumpToChatMapRow = useCallback(
+    (row: ChatMapRow) => {
+      setMiniMapOpen(false)
+      const index = row.userIndex ?? row.assistantIndex
+      if (index == null) return
+      if (row.userIndex != null) navAnchorUserRef.current = row.userIndex
+      navScrollUntilRef.current = Date.now() + 900
+      if (!jumpToRow(index)) setPendingJump({ index })
+    },
+    [jumpToRow]
+  )
 
   const currentStage = deriveStage(events, viewRunning)
   // Runs live in the main process now — navigating is always safe.
@@ -4989,6 +5110,8 @@ export default function App() {
               onSelectColorTheme={setColorTheme}
               notificationSound={notificationSound}
               onSelectNotificationSound={selectNotificationSound}
+              chatNavButtons={chatNavButtons}
+              onSelectChatNavButtons={setChatNavButtons}
               initialTab={settingsTab}
               cwd={cwd}
               maxAgentSteps={maxAgentSteps}
@@ -5198,7 +5321,14 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="chat-scroll" ref={chatScrollRef} onScroll={handleChatScroll}>
+                  <div className="chat-scroll-wrap">
+                  <div
+                    className="chat-scroll"
+                    ref={chatScrollRef}
+                    onScroll={handleChatScroll}
+                    onWheel={revealChatNav}
+                    onTouchMove={revealChatNav}
+                  >
                     {!hasProvider && (
                       <div className="provider-warn">
                         <span>No provider configured. Please set up your API key and model in Settings.</span>
@@ -5338,6 +5468,23 @@ export default function App() {
                         ))}
                       </div>
                     )}
+                  </div>
+
+                  {chatNavButtons && chatItems.length > 0 && (
+                    <ChatNav
+                      ref={chatNavRef}
+                      holdVisible={miniMapOpen}
+                      miniMapOpen={miniMapOpen}
+                      rows={chatMapRows}
+                      onOpenMiniMap={() => setMiniMapOpen(true)}
+                      onCloseMiniMap={() => setMiniMapOpen(false)}
+                      onSelectRow={jumpToChatMapRow}
+                      onScrollToTop={scrollChatToTop}
+                      onPrevious={() => navToQuestion(-1)}
+                      onNext={() => navToQuestion(1)}
+                      onScrollToBottom={scrollChatToBottom}
+                    />
+                  )}
                   </div>
 
                   {activeRetryNotice && viewRunning && (

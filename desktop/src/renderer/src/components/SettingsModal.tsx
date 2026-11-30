@@ -548,6 +548,9 @@ interface Props {
   /** Gentle notification sounds on run finish / interrupt / user-input pause. */
   notificationSound?: boolean
   onSelectNotificationSound?: (on: boolean) => void
+  /** Floating conversation navigation stack + mini map (OmniChat parity). */
+  chatNavButtons?: boolean
+  onSelectChatNavButtons?: (on: boolean) => void
   initialTab?: SettingsTab
   cwd?: string | null
   /** #17 run guardrails, edited here instead of the composer toolbar. */
@@ -661,6 +664,8 @@ export default function SettingsModal({
   onSelectColorTheme,
   notificationSound = true,
   onSelectNotificationSound,
+  chatNavButtons = true,
+  onSelectChatNavButtons,
   initialTab,
   cwd: propCwd,
   maxAgentSteps = 0,
@@ -3007,6 +3012,24 @@ export default function SettingsModal({
                     </div>
                   </div>
                   <p className="hint">Play a gentle chime when a conversation finishes, is interrupted, or pauses to ask you a question or request command approval.</p>
+                </div>
+
+                <div className="settings-field-group">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <label className="settings-field-label" style={{ margin: 0 }}>Conversation Navigation</label>
+                    <label
+                      className="mcp-server-toggle"
+                      title={chatNavButtons ? 'Hide the navigation buttons' : 'Show the navigation buttons'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={chatNavButtons}
+                        onChange={(e) => onSelectChatNavButtons?.(e.target.checked)}
+                      />
+                      <span className="mcp-toggle-track" />
+                    </label>
+                  </div>
+                  <p className="hint">Floating buttons that appear while you scroll: jump to the top or bottom, step between your questions, or open the conversation mini map to jump to any turn.</p>
                 </div>
               </div>
             </div>

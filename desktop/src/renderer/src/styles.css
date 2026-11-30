@@ -1982,6 +1982,230 @@ textarea {
   max-width: 100%;
 }
 
+/* ─── Conversation navigation & mini map (OmniChat parity) ───
+   The scroll view gets a positioning context so a five-button stack can float
+   vertically centred on its right edge, clear of the composer and the docked
+   banners: top / previous question / mini map / next question / bottom. */
+.chat-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll-wrap > .chat-scroll {
+  min-height: 0;
+}
+
+.chat-nav {
+  position: absolute;
+  right: 14px;
+  /* Vertically centred on the conversation column (the stack is the only
+     positioned content, so 50% lands on the reader's eye line). */
+  top: 50%;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* Button stack runs at 80% of the original 32px size (→ 26px); the spacing
+     keeps the same ratio. */
+  gap: 6px;
+  opacity: 0;
+  /* translateY(-50%) keeps the stack centred while it slides in from the right. */
+  transform: translate(18px, -50%);
+  pointer-events: none;
+  /* `visibility` (not just opacity) keeps hidden buttons out of the a11y tree
+     and lets the browser drop their compositing layers; the delay lets the
+     exit animation finish first. */
+  visibility: hidden;
+  transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.33, 1, 0.68, 1),
+    visibility 0s linear 0.28s;
+}
+
+.chat-nav.visible {
+  opacity: 1;
+  transform: translate(0, -50%);
+  pointer-events: auto;
+  visibility: visible;
+  transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.33, 1, 0.68, 1),
+    visibility 0s linear 0s;
+}
+
+.chat-nav-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  /* Deliberately no backdrop-filter: five always-mounted blur layers are
+     expensive on the Android WebView (OmniChat made the same trade). */
+  background: color-mix(in srgb, var(--bg-1) 92%, transparent);
+  color: var(--text-1);
+  cursor: pointer;
+  box-shadow: 0 2px 10px var(--shadow-sm);
+  transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.12s;
+}
+
+.chat-nav-btn svg {
+  display: block;
+}
+
+.chat-nav-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-0);
+  transform: translateY(-1px);
+}
+
+.chat-nav-btn:active {
+  transform: scale(0.93);
+}
+
+.chat-nav-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.chat-nav-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Mini map: opens to the left of the centred rail, vertically centred with it,
+   at ~93% of the original panel size (all inner metrics scale with it). */
+.mini-map {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(356px, calc(100vw - 64px));
+  /* Slack for titlebar + topbar + composer; clamp() keeps short windows sane. */
+  max-height: clamp(170px, calc(100vh - 400px), 395px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-1) 94%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 44px var(--shadow-lg);
+  animation: mini-map-in 0.16s ease-out;
+}
+
+@keyframes mini-map-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-50% + 8px)) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+}
+
+.mini-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 8px 11px 6px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.mini-map-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.mini-map-count {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.mini-map-list {
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mini-map-empty {
+  padding: 16px 11px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.mini-map-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.mini-map-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.mini-map-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.mini-map-index {
+  flex-shrink: 0;
+  min-width: 13px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 16px;
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-map-texts {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mini-map-user {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-map-assistant {
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chat-empty {
   margin: 40px auto;
   text-align: center;
@@ -10013,4 +10237,24 @@ select option {
 .is-webview .model-select .custom-select-trigger,
 .is-webview .reasoning-select .custom-select-trigger {
   min-height: 44px;
+}
+
+/* ─── Conversation navigation on narrow / touch layouts ───
+   Larger touch targets (the Android shell shares this renderer) and a shorter
+   mini map so the centred rail and the panel never crowd the conversation. */
+@media (max-width: 640px) {
+  .chat-nav {
+    right: 10px;
+    gap: 6px;
+  }
+
+  .chat-nav-btn {
+    width: 29px;
+    height: 29px;
+  }
+
+  .mini-map {
+    width: min(320px, calc(100vw - 60px));
+    max-height: clamp(150px, 42vh, 340px);
+  }
 }

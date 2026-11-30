@@ -577,6 +577,53 @@ export function ListIcon(props: IconProps) {
   )
 }
 
+/** Double chevron up (chat navigation — scroll to top) */
+export function ChevronsUpIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m17 11-5-5-5 5" />
+      <path d="m17 18-5-5-5 5" />
+    </svg>
+  )
+}
+
+/** Chevron up (chat navigation — previous question) */
+export function ChevronUpIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m18 15-6-6-6 6" />
+    </svg>
+  )
+}
+
+/** Double chevron down (chat navigation — scroll to bottom) */
+export function ChevronsDownIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m7 6 5 5 5-5" />
+      <path d="m7 13 5 5 5-5" />
+    </svg>
+  )
+}
+
+/** Table of contents (conversation mini map) */
+export function TableOfContentsIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 12H3" />
+      <path d="M16 18H3" />
+      <path d="M16 6H3" />
+      <path d="M21 12h.01" />
+      <path d="M21 18h.01" />
+      <path d="M21 6h.01" />
+    </svg>
+  )
+}
+
 /** Hammer (Build mode — full access that edits files) */
 export function HammerIcon(props: IconProps) {
   const b = base(props)
