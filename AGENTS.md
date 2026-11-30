@@ -77,11 +77,14 @@ module body; an in-bundle shim cannot satisfy common/env validation).
   (`web-fetch-providers.ts`). Local rendering wins; providers are the
   Android/offline fallback (ADR-39).
 - `sdk/src/impl/model-catalog.ts` — PURE models.dev projection/index/lookup
-  (compact tuple codec, provider host matching, exact-only ladder). Never
+  (compact tuple codec, provider host matching, provider-name/`-free`/vendor
+  fallback ladder, gateway-limit overlay; ambiguity stays fail-loud). Never
   imports fs/network.
 - `sdk/src/impl/model-catalog-hydration.ts` — the runtime: memory → disk cache →
   build-time snapshot, ETag/single-flight refresh, `configureModelCatalogCache`
-  seam (host-core injects `dataDir` + `writeFileAtomic`).
+  seam (host-core injects `dataDir` + `writeFileAtomic`). Also owns the
+  provider-scoped in-memory facts registry fed by `fetchModels` (`GET /models`
+  context/output); never persisted to settings.
 - `sdk/src/impl/model-catalog-snapshot.ts` — GENERATED build artefact; run
   `bun run sync:model-catalog` (never hand-edit, ~1 MB budget).
 - `sdk/src/impl/reasoning-wire.ts` — ADR-32 named dialects: ownership-based

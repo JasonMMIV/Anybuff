@@ -12,6 +12,7 @@ import {
   buildModelCatalogIndex,
   catalogContextWindow,
   catalogEfforts,
+  catalogGatewayFactsKey,
   catalogHasToggle,
   catalogOutputTokens,
   catalogReplayField,
@@ -418,6 +419,313 @@ describe('lookup ladder (plan §4.3)', () => {
   test('unknown models return null (never a fabricated entry)', () => {
     expect(
       lookupCatalogModel(index, { providerId: 'deepseek', model: 'nope' }),
+    ).toBeNull()
+  })
+})
+
+describe('provider-name and vendor fallbacks (ADR-31 extension)', () => {
+  const FALLBACK_CATALOG = rawCatalog({
+    tokenrouter: {
+      api: 'https://api.tokenrouter.com/v1',
+      models: {
+        'z-ai/glm-5.3-free': {
+          limit: { context: 1_000_000, output: 131_072 },
+          modalities: { input: ['text'], output: ['text'] },
+        },
+      },
+    },
+    deepseek: {
+      api: 'https://api.deepseek.com',
+      models: {
+        'deepseek-flash': {
+          limit: { context: 1_048_576, output: 393_216 },
+          modalities: { input: ['text'], output: ['text'] },
+          tool_call: true,
+          reasoning: true,
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'effort', values: ['low', 'high', 'max'] },
+          ],
+          canonical_model_id: 'deepseek/deepseek-v4.1-flash-1017',
+        },
+        'deepseek-v4-flash': {
+          limit: { context: 1_048_576, output: 393_216 },
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          status: 'deprecated',
+          canonical_model_id: 'deepseek/deepseek-v4.1-flash-1017',
+        },
+      },
+    },
+    'tencent-tokenhub': {
+      api: 'https://tokenhub.tencentmaas.com/v1',
+      models: {
+        'hy4-flash': {
+          limit: { context: 1_048_576, input: 983_040, output: 65_536 },
+          modalities: { input: ['text'], output: ['text'] },
+          reasoning: true,
+          reasoning_options: [{ type: 'effort', values: ['none', 'high'] }],
+          canonical_model_id: 'tencent/hy4-flash',
+        },
+      },
+    },
+    'tencent-token-plan': {
+      models: {
+        'hy4-flash': {
+          limit: { context: 1_048_576, input: 983_040, output: 65_536 },
+          modalities: { input: ['text'], output: ['text'] },
+          reasoning: true,
+          reasoning_options: [{ type: 'effort', values: ['none', 'high'] }],
+          canonical_model_id: 'tencent/hy4-flash',
+        },
+      },
+    },
+    openrouter: {
+      models: {
+        'tencent/hy4-flash': {
+          limit: { context: 1_000_000, output: 64_000 },
+          modalities: { input: ['text'], output: ['text'] },
+          reasoning: true,
+        },
+      },
+    },
+    'bare-lab': {
+      models: {
+        'deepseek-v4.1-flash-1017': {
+          limit: { context: 512_000, output: 32_000 },
+          modalities: { input: ['text'], output: ['text'] },
+        },
+      },
+    },
+  })
+  const index = buildIndex(FALLBACK_CATALOG)
+
+  test('same provider: lab prefix is ignored before vendor fallback', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'bare-lab',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+    })
+    expect(hit?.matchedBy).toBe('provider-name')
+    expect(hit?.model.providerId).toBe('bare-lab')
+    expect(hit?.model.contextWindow).toBe(512_000)
+  })
+
+  test('same provider: trailing -free is ignored', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'bare-lab',
+      model: 'deepseek/deepseek-v4.1-flash-1017-free',
+    })
+    expect(hit?.matchedBy).toBe('provider-name')
+    expect(hit?.confidence).toBe(0.9)
+    expect(hit?.model.contextWindow).toBe(512_000)
+  })
+
+  test('vendor fallback: TokenRouter DeepSeek id resolves to the DeepSeek alias', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.model.providerId).toBe('deepseek')
+    expect(hit?.model.modelId).toBe('deepseek-flash')
+    expect(hit?.model.contextWindow).toBe(1_048_576)
+    expect(hit?.model.outputTokens).toBe(393_216)
+  })
+
+  test('vendor fallback: -free variant resolves through the same alias', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017-free',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.model.modelId).toBe('deepseek-flash')
+  })
+
+  test('vendor fallback: Hy4 Flash resolves to the Tencent provider', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'tencent/hy4-flash',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.model.providerId).toBe('tencent-tokenhub')
+    expect(hit?.model.contextWindow).toBe(1_048_576)
+    expect(hit?.model.inputTokens).toBe(983_040)
+    expect(hit?.model.outputTokens).toBe(65_536)
+    expect(catalogEfforts(hit?.model)).toEqual(['none', 'high'])
+  })
+
+  test('vendor fallback: bare Hy4 Flash infers the lab from canonical ids', () => {
+    const hit = lookupCatalogModel(index, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'hy4-flash',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.model.providerId).toBe('tencent-tokenhub')
+  })
+
+  test('host-matched provider-name confidence stays below host-exact', () => {
+    const hostLab = buildIndex(
+      rawCatalog({
+        'host-lab': {
+          api: 'https://host.test/v1',
+          models: {
+            'deepseek-v4.1-flash-1017': {
+              limit: { context: 512_000 },
+              modalities: { input: ['text'] },
+            },
+          },
+        },
+      }),
+    )
+    const hit = lookupCatalogModel(hostLab, {
+      providerId: 'custom-host',
+      baseURL: 'https://host.test/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+    })
+    expect(hit?.matchedBy).toBe('provider-name')
+    expect(hit?.confidence).toBe(0.85)
+  })
+
+  test('provider-name matching never treats gpt-5 as gpt-5.6', () => {
+    const gptOnly = buildIndex(
+      rawCatalog({
+        'gpt-lib': {
+          models: {
+            'gpt-5.6': {
+              limit: { context: 1_000_000 },
+              modalities: { input: ['text'] },
+            },
+          },
+        },
+      }),
+    )
+    expect(
+      lookupCatalogModel(gptOnly, {
+        providerId: 'gpt-lib',
+        model: 'gpt-5',
+      }),
+    ).toBeNull()
+  })
+
+  test('gateway /models facts override limits but keep catalog reasoning', () => {
+    const gatewayIndex = buildIndex(FALLBACK_CATALOG)
+    gatewayIndex.gatewayFacts.set(
+      catalogGatewayFactsKey(
+        'custom-tokenrouter',
+        'deepseek/deepseek-v4.1-flash-1017',
+      ),
+      { windowTokens: 1_000_000, outputTokens: 384_000 },
+    )
+    const hit = lookupCatalogModel(gatewayIndex, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.limitSource).toBe('gateway')
+    expect(hit?.model.providerId).toBe('deepseek')
+    expect(hit?.model.modelId).toBe('deepseek-flash')
+    expect(hit?.model.contextWindow).toBe(1_000_000)
+    expect(hit?.model.inputTokens).toBe(1_000_000)
+    expect(hit?.model.outputTokens).toBe(384_000)
+    expect(catalogEfforts(hit?.model)).toEqual(['low', 'high', 'max'])
+  })
+
+  test('gateway facts synthesize a model when models.dev is empty', () => {
+    const gatewayIndex = buildIndex(FALLBACK_CATALOG)
+    gatewayIndex.gatewayFacts.set(
+      catalogGatewayFactsKey('custom-tokenrouter', 'brand-new-gateway-model'),
+      { windowTokens: 262_144, outputTokens: 32_768 },
+    )
+    const hit = lookupCatalogModel(gatewayIndex, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'brand-new-gateway-model',
+    })
+    expect(hit?.matchedBy).toBe('gateway')
+    expect(hit?.limitSource).toBe('gateway')
+    expect(hit?.confidence).toBe(0.95)
+    expect(hit?.model.providerId).toBe('custom-tokenrouter')
+    expect(hit?.model.contextWindow).toBe(262_144)
+    expect(hit?.model.outputTokens).toBe(32_768)
+    expect(hit?.model.reasoningOptions).toEqual([])
+  })
+
+  test('gateway facts tolerate a bare gateway id vs a lab-prefixed model', () => {
+    const gatewayIndex = buildIndex(FALLBACK_CATALOG)
+    gatewayIndex.gatewayFacts.set(
+      catalogGatewayFactsKey('custom-tokenrouter', 'hy4-flash'),
+      { windowTokens: 1_024_000, outputTokens: 64_000 },
+    )
+    const namespaced = lookupCatalogModel(gatewayIndex, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'tencent/hy4-flash',
+    })
+    expect(namespaced?.matchedBy).toBe('vendor')
+    expect(namespaced?.limitSource).toBe('gateway')
+    expect(namespaced?.model.inputTokens).toBe(1_024_000)
+    expect(namespaced?.model.outputTokens).toBe(64_000)
+
+    gatewayIndex.gatewayFacts.set(
+      catalogGatewayFactsKey('custom-tokenrouter', 'deepseek-v4.1-flash-1017'),
+      { windowTokens: 1_000_000 },
+    )
+    const free = lookupCatalogModel(gatewayIndex, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017-free',
+    })
+    expect(free?.limitSource).toBe('gateway')
+    expect(free?.model.inputTokens).toBe(1_000_000)
+  })
+
+  test('gateway facts are provider-scoped', () => {
+    const gatewayIndex = buildIndex(FALLBACK_CATALOG)
+    gatewayIndex.gatewayFacts.set(
+      catalogGatewayFactsKey('some-other-provider', 'hy4-flash'),
+      { windowTokens: 123_456 },
+    )
+    const hit = lookupCatalogModel(gatewayIndex, {
+      providerId: 'custom-tokenrouter',
+      baseURL: 'https://api.tokenrouter.com/v1',
+      model: 'hy4-flash',
+    })
+    expect(hit?.matchedBy).toBe('vendor')
+    expect(hit?.model.providerId).toBe('tencent-tokenhub')
+  })
+
+  test('vendor fallback still fails loud when one vendor provider is ambiguous', () => {
+    const ambiguous = buildIndex(
+      rawCatalog({
+        gateway: {
+          api: 'https://gateway.test/v1',
+          models: { other: { limit: { context: 10_000 } } },
+        },
+        deepseek: {
+          models: {
+            foo: {
+              limit: { context: 100_000 },
+              modalities: { input: ['text'] },
+              canonical_model_id: 'deepseek/foo',
+            },
+            'deepseek/foo': {
+              limit: { context: 200_000 },
+              modalities: { input: ['text'] },
+              canonical_model_id: 'deepseek/foo',
+            },
+          },
+        },
+      }),
+    )
+    expect(
+      lookupCatalogModel(ambiguous, {
+        providerId: 'gateway',
+        model: 'deepseek/foo',
+      }),
     ).toBeNull()
   })
 })

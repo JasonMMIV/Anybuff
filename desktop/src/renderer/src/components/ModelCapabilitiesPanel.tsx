@@ -51,11 +51,13 @@ export interface CapabilityRow {
   effectiveContext?: { windowTokens?: number; outputTokens?: number }
   contextSource?: 'declared' | 'catalog'
   defaultEffort?: string
-  /** ADR-31: models.dev provenance — present iff source === 'catalog'. */
+  /** ADR-31: catalog provenance — present when catalog facts (rungs or gateway limits) contributed. */
   catalog?: {
     snapshotAt: string
     fetchedAt?: string
     matchedBy: string
+    /** Context/output came from the gateway's `/models`, not models.dev. */
+    limitSource?: 'gateway'
     confidence: number
   }
 }
@@ -103,11 +105,16 @@ function sourceBadge(row: CapabilityRow): { label: string; className: string; ti
   }
   if (row.source === 'catalog') {
     const provenance = row.catalog
+    const matchLabel = provenance?.matchedBy === 'gateway'
+      ? 'gateway /models metadata'
+      : provenance?.limitSource === 'gateway'
+        ? `models.dev ${provenance.matchedBy} match + gateway /models limits`
+        : `models.dev ${provenance?.matchedBy ?? 'catalog'} match`
     return {
       label: 'Catalog',
       className: 'cap-badge cap-badge-catalog',
       title: provenance
-        ? `models.dev ${provenance.matchedBy} match (${Math.round(
+        ? `${matchLabel} (${Math.round(
             provenance.confidence * 100
           )}%) — snapshot ${provenance.snapshotAt.slice(0, 10)}${
             provenance.fetchedAt
@@ -563,12 +570,15 @@ function CapabilityRowView({
   const badge = sourceBadge(row)
   const effectiveContext = row.effectiveContext ?? row.context
   // Per-field provenance for the editor labels: a declared value is yours, an
-  // undeclared one is inherited from models.dev (settings always win field by
-  // field, so one field can be declared while its sibling is inherited).
+  // undeclared one is inherited from models.dev or the gateway's own /models
+  // metadata (settings always win field by field, so one field can be declared
+  // while its sibling is inherited).
   const windowFromCatalog =
     effectiveContext?.windowTokens !== undefined && row.context?.windowTokens === undefined
   const outputFromCatalog =
     effectiveContext?.outputTokens !== undefined && row.context?.outputTokens === undefined
+  const inheritedContextLabel =
+    row.catalog?.limitSource === 'gateway' ? 'gateway' : 'models.dev'
   // The editor starts from the EFFECTIVE values (what the menu/runtime use).
   // applyEdits compares against these so unchanged fields are never persisted
   // as declarations — they keep inheriting from settings/models.dev.
@@ -937,7 +947,7 @@ function CapabilityRowView({
                   effectiveContext.windowTokens
                 )} tokens`}
               >
-                {windowFromCatalog ? 'models.dev' : 'settings'}
+                {windowFromCatalog ? inheritedContextLabel : 'settings'}
               </span>
             )}
           </label>
@@ -958,7 +968,7 @@ function CapabilityRowView({
                   effectiveContext.outputTokens
                 )} tokens`}
               >
-                {outputFromCatalog ? 'models.dev' : 'settings'}
+                {outputFromCatalog ? inheritedContextLabel : 'settings'}
               </span>
             )}
           </label>
@@ -972,8 +982,8 @@ function CapabilityRowView({
           />
           {(windowFromCatalog || outputFromCatalog) && (
             <p className="cap-hint">
-              Values tagged <strong>models.dev</strong> are inherited — editing one stores an
-              override for this route; an untouched field keeps inheriting.
+              Values tagged <strong>{inheritedContextLabel}</strong> are inherited — editing one
+              stores an override for this route; an untouched field keeps inheriting.
             </p>
           )}
 

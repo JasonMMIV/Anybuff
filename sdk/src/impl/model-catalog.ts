@@ -95,7 +95,10 @@ export type CatalogProviderMatch = 'provider-id' | 'host'
 /** How a model entry was matched (plan §4.3). */
 export type CatalogModelMatch =
   | 'provider-id'
+  | 'provider-name'
   | 'host'
+  | 'vendor'
+  | 'gateway'
   | 'global-id'
   | 'canonical'
   | 'normalized'
@@ -103,12 +106,32 @@ export type CatalogModelMatch =
 export type CatalogLookupResult = {
   model: CatalogModel
   matchedBy: CatalogModelMatch
-  /** 1.0 provider-exact, 0.9 host, 0.8 canonical, 0.6 global unique, 0.5 normalized. */
+  /**
+   * Present when the model's context/output limits came from the configured
+   * gateway's own `/models` metadata instead of models.dev. `matchedBy` still
+   * names the catalog rung that supplied the remaining facts (reasoning, …).
+   */
+  limitSource?: 'gateway'
+  /**
+   * 1.0 provider-exact, 0.95 gateway-only, 0.9 host-exact, 0.95/0.85
+   * provider-name (provider-id / host), 0.75/0.70/0.65 vendor, 0.8 canonical,
+   * 0.6 global unique, 0.5 normalized.
+   */
   confidence: number
 }
 
 /** Provenance of the catalog the lookup ran against. */
 export type CatalogIndexSource = 'snapshot' | 'cache' | 'network'
+
+/**
+ * Provider-reported model facts from the gateway's own `GET /models` response.
+ * These are process-memory only: they are never written to `anybuff.json`
+ * (ADR-31) and are rebuilt when the user fetches the provider model list.
+ */
+export type CatalogGatewayFacts = {
+  windowTokens?: number
+  outputTokens?: number
+}
 
 export type ModelCatalogIndex = {
   schemaVersion: number
@@ -124,6 +147,8 @@ export type ModelCatalogIndex = {
   byCanonicalId: Map<string, CatalogModel[]>
   /** date/suffix-normalized model id → entries (low-confidence fallback) */
   byNormalizedModelId: Map<string, CatalogModel[]>
+  /** `providerId::model` → facts reported by the configured gateway. */
+  gatewayFacts: Map<string, CatalogGatewayFacts>
   /** Number of provider-model entries (for logs / stats). */
   size: number
 }
@@ -685,6 +710,7 @@ export function buildModelCatalogIndex(
     byModelId: new Map(),
     byCanonicalId: new Map(),
     byNormalizedModelId: new Map(),
+    gatewayFacts: new Map(),
     size: 0,
   }
   if (!isCompactPayload(payload)) return empty
@@ -765,6 +791,13 @@ const TRAILING_DATE_RE = /[-_](?:19|20)\d{2}[-_]?\d{2}[-_]?\d{2}$/
  * candidate** (see `normalizedModelIdCandidates`). Never used to make a
  * shorter id match a longer one: `gpt-5` must not match `gpt-5.6` (plan D6).
  */
+export function catalogGatewayFactsKey(
+  providerId: string,
+  model: string,
+): string {
+  return `${providerId.trim().toLowerCase()}::${model.trim().toLowerCase()}`
+}
+
 export function normalizeModelIdKey(model: string): string {
   let key = model.trim().toLowerCase()
   const slash = key.indexOf('/')
@@ -962,15 +995,311 @@ function findInProvider(
   return undefined
 }
 
+type ModelNameCandidate = {
+  name: string
+  strippedFree: boolean
+}
+
+type ProviderNameMatch = {
+  model: CatalogModel
+  strippedFree: boolean
+  canonical: boolean
+}
+
 /**
- * Look up one model's catalog facts.
- *
- * Ladder (plan §4.3): provider-exact → host-matched → global model id →
- * canonical id → date-normalized id. Any ambiguity at a rung yields `null`
- * (fail-loud) — catalog values may change compression budgets and pricing, so
- * a wrong guess is worse than no value.
+ * A same-name lookup result. `undefined` means “no row with that name”;
+ * `'ambiguous'` means the rows exist but disagree on behavioural facts (the
+ * caller must fail loud rather than pick one).
  */
-export function lookupCatalogModel(
+type ProviderNameLookup = ProviderNameMatch | 'ambiguous' | undefined
+
+/**
+ * Model-name candidates for the prefix-tolerant rungs. `normalizeModelIdKey`
+ * already strips one `lab/` prefix and a `:variant` suffix; this additionally
+ * treats a trailing `-free` as a routing tag, not part of the model name.
+ */
+function modelNameCandidates(models: readonly string[]): ModelNameCandidate[] {
+  const candidates: ModelNameCandidate[] = []
+  const seen = new Set<string>()
+  const add = (name: string, strippedFree: boolean): void => {
+    if (name.length === 0 || seen.has(name)) return
+    seen.add(name)
+    candidates.push({ name, strippedFree })
+  }
+  for (const model of models) {
+    const bare = normalizeModelIdKey(model)
+    add(bare, false)
+    const withoutFree = bare.replace(/-free$/, '')
+    if (withoutFree !== bare) add(withoutFree, true)
+  }
+  return candidates
+}
+
+type ProviderModelEntry = {
+  model: CatalogModel
+  normalizedId: string
+  normalizedCanonical: string | undefined
+}
+
+/** Prefer the live row when models.dev keeps a deprecated alias next to it. */
+function preferActiveModels(models: readonly CatalogModel[]): CatalogModel[] {
+  const active = models.filter((model) => model.status !== 'deprecated')
+  return active.length > 0 ? active : [...models]
+}
+
+function findInProviderByName(
+  provider: CatalogProvider | undefined,
+  models: readonly string[],
+): ProviderNameLookup {
+  if (!provider) return undefined
+  // Normalize once per row: this runs on the synchronous capability path for
+  // every configured model, and a provider can hold hundreds of rows.
+  const entries: ProviderModelEntry[] = [...provider.models.values()].map(
+    (model) => ({
+      model,
+      normalizedId: normalizeModelIdKey(model.modelId),
+      normalizedCanonical: model.canonicalModelId
+        ? normalizeModelIdKey(model.canonicalModelId)
+        : undefined,
+    }),
+  )
+  const candidates = modelNameCandidates(models)
+
+  const consider = (
+    matches: readonly CatalogModel[],
+    candidate: ModelNameCandidate,
+    canonical: boolean,
+  ): ProviderNameLookup => {
+    if (matches.length === 0) return undefined
+    const consistent = pickConsistent(preferActiveModels(matches))
+    if (!consistent) return 'ambiguous'
+    return {
+      model: consistent,
+      strippedFree: candidate.strippedFree,
+      canonical,
+    }
+  }
+
+  for (const candidate of candidates) {
+    // Exact model-name equality beats a trailing path segment, which beats
+    // canonical aliases (models.dev's `deepseek-flash → v4.1-flash-1017`).
+    const exact = entries
+      .filter((entry) => entry.normalizedId === candidate.name)
+      .map((entry) => entry.model)
+    const exactHit = consider(exact, candidate, false)
+    if (exactHit) return exactHit
+
+    const suffix = entries
+      .filter(
+        (entry) =>
+          entry.normalizedId !== candidate.name &&
+          entry.normalizedId.endsWith(`/${candidate.name}`),
+      )
+      .map((entry) => entry.model)
+    const suffixHit = consider(suffix, candidate, false)
+    if (suffixHit) return suffixHit
+  }
+
+  for (const candidate of candidates) {
+    const exact = entries
+      .filter((entry) => entry.normalizedCanonical === candidate.name)
+      .map((entry) => entry.model)
+    const exactHit = consider(exact, candidate, true)
+    if (exactHit) return exactHit
+
+    const suffix = entries
+      .filter(
+        (entry) =>
+          entry.normalizedCanonical !== undefined &&
+          entry.normalizedCanonical !== candidate.name &&
+          entry.normalizedCanonical.endsWith(`/${candidate.name}`),
+      )
+      .map((entry) => entry.model)
+    const suffixHit = consider(suffix, candidate, true)
+    if (suffixHit) return suffixHit
+  }
+
+  return undefined
+}
+
+/** First `lab/` segment of the model id, ignoring a config-provider prefix. */
+function vendorLabFromModels(
+  models: readonly string[],
+  providerId: string,
+): string | undefined {
+  const configId = providerId.trim().toLowerCase()
+  for (const model of models) {
+    const trimmed = model.trim()
+    const slash = trimmed.indexOf('/')
+    if (slash <= 0) continue
+    const first = trimmed.slice(0, slash).toLowerCase()
+    if (first === configId) continue
+    return first
+  }
+  return undefined
+}
+
+/**
+ * Infer the model's lab from the global rows' `canonical_model_id` when the
+ * configured model id has no lab prefix (e.g. `hy4-flash` on TokenRouter).
+ * Every match must agree on one lab; otherwise the lab is unknown.
+ */
+function canonicalVendorLabForModels(
+  index: ModelCatalogIndex,
+  models: readonly string[],
+): string | undefined {
+  const labs = new Set<string>()
+  let sawMatch = false
+
+  const collect = (entry: CatalogModel): void => {
+    sawMatch = true
+    const canonical = entry.canonicalModelId
+    // Rows without a canonical id cannot vote on the lab; ignoring them keeps
+    // a gateway's canonical-less alias from blocking an otherwise unanimous
+    // vendor signal.
+    if (!canonical) return
+    const slash = canonical.indexOf('/')
+    if (slash <= 0) return
+    labs.add(canonical.slice(0, slash).toLowerCase())
+  }
+
+  for (const model of models) {
+    for (const entry of index.byModelId.get(model.trim().toLowerCase()) ?? []) {
+      collect(entry)
+    }
+  }
+
+  if (!sawMatch) {
+    for (const candidate of modelNameCandidates(models)) {
+      for (const entry of index.byNormalizedModelId.get(candidate.name) ?? []) {
+        collect(entry)
+      }
+    }
+  }
+
+  return sawMatch && labs.size === 1 ? [...labs][0] : undefined
+}
+
+function vendorLabsFor(
+  index: ModelCatalogIndex,
+  models: readonly string[],
+  providerId: string,
+): string[] {
+  const labs: string[] = []
+  const add = (lab: string | undefined): void => {
+    if (!lab || labs.includes(lab)) return
+    labs.push(lab)
+  }
+  add(vendorLabFromModels(models, providerId))
+  add(canonicalVendorLabForModels(index, models))
+  return labs
+}
+
+/**
+ * Vendor-only preference order for labs whose models.dev providers are split
+ * across plan/region ids (`tencent-tokenhub`, `tencent-token-plan`, …). Unlike
+ * `CATALOG_PROVIDER_ALIASES`, this never changes config-provider
+ * identification; it only orders the vendor fallback rung.
+ */
+const VENDOR_PROVIDER_PREFERENCE: Readonly<
+  Record<string, readonly string[]>
+> = {
+  tencent: [
+    'tencent-tokenhub',
+    'tencent-token-plan',
+    'tencent-token-plan-intl',
+    'tencent-coding-plan',
+  ],
+}
+
+/**
+ * Resolve the lab's provider ids. The exact id, vendor preference and curated
+ * aliases come first; `tencent`-style labs may also be published as
+ * `tencent-tokenhub`, `tencent-token-plan`, … (prefix matches, sorted for
+ * determinism).
+ */
+function vendorProviderIdsFor(
+  index: ModelCatalogIndex,
+  lab: string,
+  excludeProviderId: string | undefined,
+): string[] {
+  const key = lab.trim().toLowerCase()
+  if (key.length === 0) return []
+  const excluded = excludeProviderId?.trim().toLowerCase()
+  const ids: string[] = []
+  const push = (id: string): void => {
+    if (id === excluded) return
+    if (!index.providers.has(id)) return
+    if (!ids.includes(id)) ids.push(id)
+  }
+
+  push(key)
+  for (const preferred of VENDOR_PROVIDER_PREFERENCE[key] ?? []) {
+    push(preferred)
+  }
+  for (const alias of catalogAliasProviderIdsFor(key)) {
+    if (alias !== key) push(alias)
+  }
+
+  const prefixed = [...index.providers.keys()]
+    .filter(
+      (id) =>
+        id !== key && (id.startsWith(`${key}-`) || id.startsWith(`${key}_`)),
+    )
+    .sort()
+  for (const id of prefixed) push(id)
+  return ids
+}
+
+function findInVendorProviders(
+  index: ModelCatalogIndex,
+  labs: readonly string[],
+  models: readonly string[],
+  excludeProviderId: string | undefined,
+): ProviderNameLookup {
+  for (const lab of labs) {
+    for (const providerId of vendorProviderIdsFor(
+      index,
+      lab,
+      excludeProviderId,
+    )) {
+      const result = findInProviderByName(
+        index.providers.get(providerId),
+        models,
+      )
+      if (result) return result
+    }
+  }
+  return undefined
+}
+
+function nameMatchConfidence(
+  match: ProviderNameMatch,
+  maxConfidence: number,
+): number {
+  const withoutCanonical = match.canonical
+    ? maxConfidence - 0.05
+    : maxConfidence
+  const value = match.strippedFree
+    ? Math.max(0.5, withoutCanonical - 0.05)
+    : withoutCanonical
+  // Keep provenance numbers stable across platforms (0.95 - 0.05 is not
+  // exactly 0.9 in IEEE-754).
+  return Math.round(value * 100) / 100
+}
+
+/**
+ * Internal catalog ladder (no gateway overlay).
+ *
+ * Ladder: provider-exact → same provider, same name (strip `lab/` + `-free`,
+ * then canonical alias) → the model's vendor provider (deepseek, tencent, …)
+ * → global verbatim id → canonical id → date-normalized id.
+ *
+ * A gateway's own row wins over a same-named model from another lab. Any
+ * ambiguity at a rung yields `null` (fail-loud) — catalog values may change
+ * compression budgets and pricing, so a wrong guess is worse than no value.
+ */
+function lookupCatalogModelFromIndex(
   index: ModelCatalogIndex,
   params: {
     providerId: string
@@ -982,17 +1311,63 @@ export function lookupCatalogModel(
   },
 ): CatalogLookupResult | null {
   const variants = modelKeyVariants(params)
-
   const direct = resolveCatalogProviderId(index, params)
+
+  let vendorAttempted = false
+  let vendorResult: CatalogLookupResult | null | undefined
+
+  const attemptVendor = (): CatalogLookupResult | null | undefined => {
+    if (vendorAttempted) return vendorResult
+    vendorAttempted = true
+    const labs = vendorLabsFor(index, variants, params.providerId)
+    if (labs.length === 0) return undefined
+    const match = findInVendorProviders(
+      index,
+      labs,
+      variants,
+      direct?.providerId,
+    )
+    if (match === 'ambiguous') {
+      vendorResult = null
+      return vendorResult
+    }
+    if (match) {
+      vendorResult = {
+        model: match.model,
+        matchedBy: 'vendor',
+        confidence: nameMatchConfidence(match, 0.75),
+      }
+      return vendorResult
+    }
+    return undefined
+  }
+
   if (direct) {
-    const model = findInProvider(index.providers.get(direct.providerId), variants)
-    if (model) {
+    const provider = index.providers.get(direct.providerId)
+    const exact = findInProvider(provider, variants)
+    if (exact) {
       return {
-        model,
+        model: exact,
         matchedBy: direct.matchedBy,
         confidence: direct.matchedBy === 'provider-id' ? 1 : 0.9,
       }
     }
+
+    // Same provider, same model name: a gateway may expose `lab/model` while
+    // models.dev lists the bare name (or vice versa). `-free` is a routing
+    // tag; canonical ids cover models.dev's own aliases (deepseek-flash).
+    const byName = findInProviderByName(provider, variants)
+    if (byName === 'ambiguous') return null
+    if (byName) {
+      // A name-only match is less trustworthy than a host-matched exact id.
+      const maxConfidence = direct.matchedBy === 'provider-id' ? 0.95 : 0.85
+      return {
+        model: byName.model,
+        matchedBy: 'provider-name',
+        confidence: nameMatchConfidence(byName, maxConfidence),
+      }
+    }
+
     // A `catalogKeys` entry may name a different lab (`lab/model`) — honour it.
     const mapped = params.catalogKeys?.[params.model]
     if (mapped && mapped.includes('/')) {
@@ -1003,6 +1378,10 @@ export function lookupCatalogModel(
         return { model: crossModel, matchedBy: 'provider-id', confidence: 1 }
       }
     }
+
+    const vendor = attemptVendor()
+    if (vendor === null) return null
+    if (vendor) return vendor
   }
 
   // Global rung: try every id variant VERBATIM (a lab-qualified catalog id
@@ -1019,12 +1398,26 @@ export function lookupCatalogModel(
     if (consistent) {
       return { model: consistent, matchedBy: 'global-id', confidence: 0.6 }
     }
-    return null
+    // Same-name rows across gateways disagree. Before failing loud, prefer
+    // the model lab's own provider (the user's `tencent/…` / `deepseek/…`
+    // intent), which is more authoritative than an arbitrary gateway row.
+    const vendor = attemptVendor()
+    return vendor ?? null
   }
 
+  // No verbatim global row: the vendor provider is the next rung, ahead of
+  // canonical/normalized, so a gateway-only name resolves to its lab's row.
+  const vendor = attemptVendor()
+  if (vendor === null) return null
+  if (vendor) return vendor
+
+  const freeStrippedNames = modelNameCandidates(variants)
+    .filter((candidate) => candidate.strippedFree)
+    .map((candidate) => candidate.name)
   const canonicalKeys = new Set<string>([
     normalizeModelIdKey(params.model),
     ...globalKeys,
+    ...freeStrippedNames,
   ])
   for (const canonicalKey of canonicalKeys) {
     const canonicalMatches = index.byCanonicalId.get(canonicalKey)
@@ -1037,7 +1430,11 @@ export function lookupCatalogModel(
   }
 
   const normalizedKey = normalizeModelIdKey(params.model)
-  for (const candidate of normalizedModelIdCandidates(params.model)) {
+  const normalizedKeys = new Set<string>([
+    ...normalizedModelIdCandidates(params.model),
+    ...freeStrippedNames,
+  ])
+  for (const candidate of normalizedKeys) {
     if (candidate === normalizedKey) continue
     const matches = index.byNormalizedModelId.get(candidate)
     if (!matches?.length) continue
@@ -1049,6 +1446,109 @@ export function lookupCatalogModel(
   }
 
   return null
+}
+
+function gatewayFactsFor(
+  index: ModelCatalogIndex,
+  params: { providerId: string; model: string },
+): CatalogGatewayFacts | undefined {
+  const variants = new Set<string>([
+    params.model,
+    params.model.replace(/^models\//, ''),
+  ])
+  const providerPrefix = `${params.providerId}/`
+  if (params.model.startsWith(providerPrefix)) {
+    variants.add(params.model.slice(providerPrefix.length))
+  }
+  for (const candidate of modelNameCandidates([params.model])) {
+    variants.add(candidate.name)
+  }
+  for (const model of variants) {
+    const facts = index.gatewayFacts.get(
+      catalogGatewayFactsKey(params.providerId, model),
+    )
+    if (facts) return facts
+  }
+  return undefined
+}
+
+/**
+ * Layer the configured gateway's own `/models` facts above the catalog row.
+ *
+ * Declared `modelCapabilities` still win: the resolver only fills fields the
+ * user left undefined. Gateway facts are provider-specific and process-memory
+ * only (ADR-31); they are never written back to settings.
+ */
+const GATEWAY_FACTS_CONFIDENCE = 0.95
+
+function withGatewayFacts(
+  index: ModelCatalogIndex,
+  params: { providerId: string; model: string },
+  result: CatalogLookupResult | null,
+): CatalogLookupResult | null {
+  const facts = gatewayFactsFor(index, params)
+  if (!facts) return result
+  const { windowTokens, outputTokens } = facts
+  if (windowTokens === undefined && outputTokens === undefined) return result
+
+  // `catalogContextWindow()` prefers `inputTokens`; the gateway's reported
+  // window is the effective prompt window, so write both fields.
+  const limitOverrides = {
+    ...(windowTokens !== undefined
+      ? { contextWindow: windowTokens, inputTokens: windowTokens }
+      : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  }
+
+  if (!result) {
+    return {
+      model: {
+        providerId: params.providerId.trim().toLowerCase(),
+        modelId: params.model.replace(/^models\//, ''),
+        ...limitOverrides,
+        modalitiesInput: [],
+        modalitiesOutput: [],
+        reasoningOptions: [],
+      },
+      matchedBy: 'gateway',
+      limitSource: 'gateway',
+      confidence: GATEWAY_FACTS_CONFIDENCE,
+    }
+  }
+
+  // Keep the catalog rung's provenance (reasoning facts may still come from a
+  // vendor/canonical match); only the limit fields are gateway-sourced.
+  return {
+    ...result,
+    model: { ...result.model, ...limitOverrides },
+    limitSource: 'gateway',
+  }
+}
+
+/**
+ * Look up one model's catalog facts, including the configured gateway's own
+ * `/models` metadata (provider-specific, in-memory) above the models.dev row.
+ *
+ * The gateway layer only fills context/output limits; reasoning options,
+ * modalities, pricing and other facts still come from the catalog row when one
+ * exists. Without gateway metadata the models.dev ladder is unchanged.
+ */
+export function lookupCatalogModel(
+  index: ModelCatalogIndex,
+  params: {
+    providerId: string
+    providerName?: string
+    baseURL?: string
+    model: string
+    catalogProvider?: string
+    catalogKeys?: Record<string, string>
+  },
+): CatalogLookupResult | null {
+  return withGatewayFacts(
+    index,
+    params,
+    lookupCatalogModelFromIndex(index, params),
+  )
 }
 
 // ---------------------------------------------------------------------------

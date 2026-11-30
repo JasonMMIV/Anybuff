@@ -21,9 +21,11 @@ import {
   buildModelCatalogIndex,
   catalogAliasProviderIdsFor,
   catalogContextWindow,
+  catalogGatewayFactsKey,
   catalogOutputTokens,
   lookupCatalogModel,
   projectModelsDevCatalog,
+  type CatalogGatewayFacts,
   type CatalogLookupResult,
   type CatalogIndexSource,
   type ModelCatalogIndex,
@@ -49,11 +51,8 @@ const MAX_PLAUSIBLE_WINDOW = 32_000_000
 
 const CATALOG_LOG_PREFIX = '[anybuff-catalog]'
 
-/** One model's capability fields the legacy hydration path returns. */
-export type HydratedCapabilities = {
-  windowTokens?: number
-  outputTokens?: number
-}
+/** One model's capability fields (shared by the legacy and gateway paths). */
+export type HydratedCapabilities = CatalogGatewayFacts
 
 /** Host-injected disk cache seam (plan §6.5). */
 export type ModelCatalogCacheSeam = {
@@ -98,6 +97,12 @@ let warnedOffline = false
  */
 let catalogEpoch = 0
 const refreshedForModel = new Set<string>()
+/**
+ * Provider-reported facts from `GET /models` (ADR-31: process memory only,
+ * never written to `anybuff.json`). The same map is attached to every catalog
+ * index this process builds, so a network refresh keeps the overlay alive.
+ */
+const gatewayModelFacts = new Map<string, CatalogGatewayFacts>()
 
 // ---------------------------------------------------------------------------
 // Built-in snapshot
@@ -112,11 +117,18 @@ function snapshotPayload(): ProjectedCatalog {
   }
 }
 
+function attachGatewayModelFacts(index: ModelCatalogIndex): ModelCatalogIndex {
+  index.gatewayFacts = gatewayModelFacts
+  return index
+}
+
 function buildSnapshotIndex(): ModelCatalogIndex {
-  return buildModelCatalogIndex(snapshotPayload(), {
-    snapshotAt: snapshotModule.MODEL_CATALOG_SNAPSHOT_AT,
-    source: 'snapshot',
-  })
+  return attachGatewayModelFacts(
+    buildModelCatalogIndex(snapshotPayload(), {
+      snapshotAt: snapshotModule.MODEL_CATALOG_SNAPSHOT_AT,
+      source: 'snapshot',
+    }),
+  )
 }
 
 /**
@@ -234,11 +246,13 @@ export async function warmModelCatalogCache(): Promise<void> {
       if (!raw) return
       const payload = parseCachePayload(raw)
       if (!payload) return
-      const index = buildModelCatalogIndex(payload, {
-        snapshotAt: payload.snapshotAt,
-        ...(payload.fetchedAt ? { fetchedAt: payload.fetchedAt } : {}),
-        source: 'cache',
-      })
+      const index = attachGatewayModelFacts(
+        buildModelCatalogIndex(payload, {
+          snapshotAt: payload.snapshotAt,
+          ...(payload.fetchedAt ? { fetchedAt: payload.fetchedAt } : {}),
+          source: 'cache',
+        }),
+      )
       if (index.size === 0) return
       memoryIndex = index
       fetchedAt = payload.fetchedAt
@@ -351,11 +365,13 @@ export function refreshModelCatalog(): Promise<boolean> {
         return false
       }
       const nextEtag = response.headers.get('etag') ?? undefined
-      const index = buildModelCatalogIndex(payload, {
-        snapshotAt,
-        fetchedAt: snapshotAt,
-        source: 'network',
-      })
+      const index = attachGatewayModelFacts(
+        buildModelCatalogIndex(payload, {
+          snapshotAt,
+          fetchedAt: snapshotAt,
+          source: 'network',
+        }),
+      )
       memoryIndex = index
       fetchedAt = snapshotAt
       etag = nextEtag
@@ -541,6 +557,65 @@ function firstNumber(...values: unknown[]): number | undefined {
   return undefined
 }
 
+type GatewayModelFactsEntry = {
+  model: string
+  caps: HydratedCapabilities
+}
+
+function gatewayModelEntryFacts(
+  item: unknown,
+): GatewayModelFactsEntry | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const entry = item as Record<string, unknown>
+  const rawId = typeof entry.id === 'string' ? entry.id : undefined
+  if (!rawId) return undefined
+  // Gemini-style endpoints list ids with a `models/` prefix; stored ids must
+  // match what `/chat/completions` expects.
+  const model = rawId.replace(/^models\//, '')
+  if (!model) return undefined
+  const context = firstNumber(
+    entry.context_window_tokens,
+    entry.context_window,
+    entry.context_length,
+    entry.max_context_tokens,
+  )
+  const output = firstNumber(
+    entry.max_output_tokens,
+    entry.output_tokens,
+    entry.max_tokens,
+  )
+  const windowTokens = isPlausibleWindow(context)
+    ? Math.floor(context)
+    : undefined
+  const outputTokens = isPlausibleWindow(output)
+    ? Math.floor(output)
+    : undefined
+  if (windowTokens === undefined && outputTokens === undefined) return undefined
+  return {
+    model,
+    caps: {
+      ...(windowTokens !== undefined ? { windowTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+    },
+  }
+}
+
+function gatewayModelFactsList(payload: unknown): GatewayModelFactsEntry[] {
+  if (!payload || typeof payload !== 'object') return []
+  const data = (payload as Record<string, unknown>).data
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(payload)
+      ? payload
+      : []
+  const entries: GatewayModelFactsEntry[] = []
+  for (const item of list) {
+    const parsed = gatewayModelEntryFacts(item)
+    if (parsed) entries.push(parsed)
+  }
+  return entries
+}
+
 /**
  * Extract caps from a gateway `GET /models` response (OpenAI convention).
  * Most gateways return only ids; window fields are rare — use them when
@@ -550,32 +625,62 @@ export function capsFromGatewayModelsResponse(
   payload: unknown,
   model: string,
 ): HydratedCapabilities | undefined {
-  if (!payload || typeof payload !== 'object') return undefined
-  const data = (payload as Record<string, unknown>).data
   const bare = stripProviderPrefix('', model)
-  const list = Array.isArray(data) ? data : []
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue
-    const entry = item as Record<string, unknown>
-    const id = typeof entry.id === 'string' ? entry.id : undefined
-    if (id !== model && id !== bare) continue
-    const context = firstNumber(
-      entry.context_window_tokens,
-      entry.context_window,
-      entry.context_length,
-      entry.max_context_tokens,
-    )
-    const output = firstNumber(
-      entry.max_output_tokens,
-      entry.output_tokens,
-      entry.max_tokens,
-    )
-    const windowTokens = isPlausibleWindow(context) ? context : undefined
-    const outputTokens = isPlausibleWindow(output) ? output : undefined
-    if (windowTokens === undefined && outputTokens === undefined) return undefined
-    return { windowTokens, outputTokens }
+  for (const entry of gatewayModelFactsList(payload)) {
+    if (entry.model !== model && entry.model !== bare) continue
+    return entry.caps
   }
   return undefined
+}
+
+/** All usable facts from a gateway `/models` response, keyed by model id. */
+export function gatewayModelFactsFromResponse(
+  payload: unknown,
+): Map<string, HydratedCapabilities> {
+  const facts = new Map<string, HydratedCapabilities>()
+  for (const entry of gatewayModelFactsList(payload)) {
+    // Duplicate ids are legal in some proxies; the last row wins.
+    facts.set(entry.model, entry.caps)
+  }
+  return facts
+}
+
+/**
+ * Remember the facts a provider's own `/models` endpoint just reported.
+ * Process memory only (ADR-31) — never persisted to `anybuff.json`. A fresh
+ * successful fetch replaces the previous facts for that provider so stale
+ * limits cannot survive a provider change.
+ */
+export function recordGatewayModelFactsFromResponse(
+  providerId: string,
+  payload: unknown,
+): number {
+  const pid = providerId.trim().toLowerCase()
+  if (!pid) return 0
+  const prefix = `${pid}::`
+  for (const key of [...gatewayModelFacts.keys()]) {
+    if (key.startsWith(prefix)) gatewayModelFacts.delete(key)
+  }
+  let count = 0
+  for (const [model, caps] of gatewayModelFactsFromResponse(payload)) {
+    gatewayModelFacts.set(catalogGatewayFactsKey(pid, model), caps)
+    count++
+  }
+  if (count > 0) {
+    console.info(
+      `${CATALOG_LOG_PREFIX} gateway facts: ${count} models for ${pid} (in-memory only)`,
+    )
+  }
+  return count
+}
+
+export function getGatewayModelFacts(params: {
+  providerId: string
+  model: string
+}): CatalogGatewayFacts | undefined {
+  return gatewayModelFacts.get(
+    catalogGatewayFactsKey(params.providerId, params.model),
+  )
 }
 
 async function fetchJson(url: string): Promise<unknown | null> {
@@ -719,6 +824,7 @@ export function clearModelCatalogHydrationForTest(): void {
   hydrationAttempts.clear()
   hydratedCaps.clear()
   gatewayCapsCache.clear()
+  gatewayModelFacts.clear()
   refreshedForModel.clear()
 }
 

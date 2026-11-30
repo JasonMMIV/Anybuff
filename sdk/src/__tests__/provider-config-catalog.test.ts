@@ -19,6 +19,7 @@ import {
 } from '../provider-config'
 import {
   buildModelCatalogIndex,
+  catalogGatewayFactsKey,
   projectModelsDevCatalog,
 } from '../impl/model-catalog'
 
@@ -369,5 +370,46 @@ describe('resolveModelCapabilitiesWithSource precedence', () => {
       catalog: CATALOG,
     })
     expect(config.config.providers['my-deepseek']!.modelCapabilities).toEqual(caps)
+  })
+
+  it('keeps declared context above gateway /models facts', () => {
+    const index = buildModelCatalogIndex(
+      projectModelsDevCatalog(
+        {
+          'my-deepseek': {
+            api: 'https://api.deepseek.com',
+            models: {
+              'deepseek-v4-flash': {
+                limit: { context: 1_048_576, output: 393_216 },
+                modalities: { input: ['text'], output: ['text'] },
+                reasoning: true,
+                reasoning_options: [
+                  { type: 'effort', values: ['low', 'high', 'max'] },
+                ],
+              },
+            },
+          },
+        },
+        { snapshotAt: '2026-11-30T00:00:00.000Z' },
+      ),
+      { snapshotAt: '2026-11-30T00:00:00.000Z' },
+    )
+    index.gatewayFacts.set(
+      catalogGatewayFactsKey('my-deepseek', 'deepseek-v4-flash'),
+      { windowTokens: 500_000, outputTokens: 32_000 },
+    )
+    const resolved = resolveModelCapabilitiesWithSource({
+      providerId: 'my-deepseek',
+      model: 'deepseek-v4-flash',
+      loadedConfig: loadedConfig({
+        'deepseek-v4-flash': { context: { windowTokens: 123_456 } },
+      }),
+      catalog: index,
+    })
+    expect(resolved.capabilities.context?.windowTokens).toBe(123_456)
+    expect(resolved.capabilities.context?.outputTokens).toBe(32_000)
+    expect(resolved.sources.context).toBe('declared')
+    expect(resolved.catalog?.limitSource).toBe('gateway')
+    expect(resolved.catalog?.matchedBy).toBe('provider-id')
   })
 })

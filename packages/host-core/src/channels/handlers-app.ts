@@ -26,7 +26,10 @@ import {
   type WebSearchProviderId,
   type RunCostMode,
 } from '../settings/settings'
-import { refreshModelCatalogIfStale } from '@codebuff/sdk'
+import {
+  recordGatewayModelFactsFromResponse,
+  refreshModelCatalogIfStale,
+} from '@codebuff/sdk'
 import {
   catalogWarmTarget,
   warmModelCatalogForModels,
@@ -230,6 +233,13 @@ export async function fetchModels(payload: {
       ...new Set((data.data ?? []).map((m) => (m.id ?? '').replace(/^models\//, '')).filter(Boolean).sort()),
     ]
     if (models.length === 0) return { ok: false, error: 'No model data in response' }
+    // ADR-31: many gateways expose `context_length` / `max_output_tokens` in
+    // their own model list. Keep those as a provider-scoped in-memory layer
+    // (the resolver prefers it over models.dev, and user declarations still
+    // win). Never written to anybuff.json.
+    if (payload.providerId) {
+      recordGatewayModelFactsFromResponse(payload.providerId, data)
+    }
     void refreshModelCatalogIfStale()
     return { ok: true, models }
   } catch (e) {

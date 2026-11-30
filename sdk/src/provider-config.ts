@@ -1704,6 +1704,8 @@ export type CatalogProvenance = {
   snapshotAt: string
   fetchedAt?: string
   matchedBy: CatalogLookupResult['matchedBy']
+  /** Present when context/output limits came from the gateway's `/models`. */
+  limitSource?: 'gateway'
   confidence: number
   /** alpha / beta / deprecated — advisory only (never blocks routing). */
   status?: string
@@ -1767,6 +1769,7 @@ function describeCatalogHit(
     snapshotAt: index.snapshotAt,
     ...(index.fetchedAt ? { fetchedAt: index.fetchedAt } : {}),
     matchedBy: hit.matchedBy,
+    ...(hit.limitSource ? { limitSource: hit.limitSource } : {}),
     confidence: hit.confidence,
     ...(model.status ? { status: model.status } : {}),
     ...(efforts.length > 0 || toggle || budget || replayField

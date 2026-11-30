@@ -6,12 +6,17 @@
  * the provider alias table. Both are tested here without any network.
  */
 
-import { describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 
 import {
   capsFromGatewayModelsResponse,
   capsFromModelsDevCatalog,
+  clearModelCatalogHydrationForTest,
+  gatewayModelFactsFromResponse,
+  getGatewayModelFacts,
+  lookupCatalog,
   modelsDevProviderIdsFor,
+  recordGatewayModelFactsFromResponse,
 } from '../model-catalog-hydration'
 
 describe('models.dev catalog projection', () => {
@@ -83,6 +88,100 @@ describe('gateway /models projection', () => {
     expect(capsFromGatewayModelsResponse(null, 'x')).toBeUndefined()
     expect(capsFromGatewayModelsResponse({ data: 'nope' }, 'x')).toBeUndefined()
     expect(capsFromGatewayModelsResponse({}, 'x')).toBeUndefined()
+  })
+})
+
+describe('gateway model facts overlay', () => {
+  beforeEach(() => {
+    clearModelCatalogHydrationForTest()
+  })
+
+  test('parses all usable entries and strips models/ prefixes', () => {
+    const facts = gatewayModelFactsFromResponse({
+      data: [
+        {
+          id: 'models/alpha',
+          context_length: 262_144,
+          max_output_tokens: 32_768,
+        },
+        { id: 'beta', context_window: 128_000 },
+        { id: 'gamma' },
+        { id: 'bad', context_length: 99_000_000 },
+      ],
+    })
+    expect(facts.size).toBe(2)
+    expect(facts.get('alpha')).toEqual({
+      windowTokens: 262_144,
+      outputTokens: 32_768,
+    })
+    expect(facts.get('beta')).toEqual({ windowTokens: 128_000 })
+  })
+
+  test('records provider-scoped facts and exposes them through lookup', () => {
+    const count = recordGatewayModelFactsFromResponse('Gateway-Test', {
+      data: [
+        {
+          id: 'gw-only-model-zzz',
+          context_length: 262_144,
+          max_output_tokens: 32_768,
+        },
+      ],
+    })
+    expect(count).toBe(1)
+    expect(
+      getGatewayModelFacts({
+        providerId: 'gateway-test',
+        model: 'gw-only-model-zzz',
+      }),
+    ).toEqual({ windowTokens: 262_144, outputTokens: 32_768 })
+
+    const hit = lookupCatalog({
+      providerId: 'gateway-test',
+      model: 'gw-only-model-zzz',
+    })
+    expect(hit?.matchedBy).toBe('gateway')
+    expect(hit?.model.contextWindow).toBe(262_144)
+    expect(hit?.model.outputTokens).toBe(32_768)
+
+    // Another provider must not see these facts.
+    expect(
+      lookupCatalog({
+        providerId: 'other-provider',
+        model: 'gw-only-model-zzz',
+      }),
+    ).toBeNull()
+  })
+
+  test('a fresh fetch replaces stale facts for the provider', () => {
+    recordGatewayModelFactsFromResponse('gateway-test', {
+      data: [{ id: 'gw-only-model-zzz', context_length: 100_000 }],
+    })
+    recordGatewayModelFactsFromResponse('gateway-test', {
+      data: [{ id: 'gw-only-model-zzz', context_length: 200_000 }],
+    })
+    expect(
+      getGatewayModelFacts({
+        providerId: 'gateway-test',
+        model: 'gw-only-model-zzz',
+      }),
+    ).toEqual({ windowTokens: 200_000 })
+  })
+
+  test('a fetch without metadata clears previous facts for the provider', () => {
+    recordGatewayModelFactsFromResponse('gateway-test', {
+      data: [{ id: 'gw-only-model-zzz', context_length: 200_000 }],
+    })
+    expect(
+      recordGatewayModelFactsFromResponse('gateway-test', {
+        data: [{ id: 'gw-only-model-zzz' }],
+      }),
+    ).toBe(0)
+    expect(
+      getGatewayModelFacts({
+        providerId: 'gateway-test',
+        model: 'gw-only-model-zzz',
+      }),
+    ).toBeUndefined()
   })
 })
 

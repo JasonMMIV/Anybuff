@@ -557,11 +557,13 @@ export interface ReasoningLadderInfo {
   contextSource?: 'declared' | 'catalog'
   /** The declared or seed default rung, when one exists. */
   defaultEffort?: string
-  /** ADR-31: catalog provenance — present iff source === 'catalog'. */
+  /** ADR-31: catalog provenance — present when catalog facts (reasoning rungs or gateway limits) contributed. */
   catalog?: {
     snapshotAt: string
     fetchedAt?: string
     matchedBy: string
+    /** Context/output came from the gateway's `/models`, not models.dev. */
+    limitSource?: 'gateway'
     confidence: number
   }
 }
@@ -700,6 +702,17 @@ export function buildReasoningLadderInfos(
         // ADR-31: catalog efforts are the third rung (plan §5.2). The menu
         // gets a real ladder and the badge says where it came from (D3).
         const index = getModelCatalog()
+        const catalogProvenance: ReasoningLadderInfo['catalog'] = catalog
+          ? {
+              snapshotAt: index.snapshotAt,
+              ...(index.fetchedAt ? { fetchedAt: index.fetchedAt } : {}),
+              matchedBy: catalog.matchedBy,
+              ...(catalog.limitSource
+                ? { limitSource: catalog.limitSource }
+                : {}),
+              confidence: catalog.confidence,
+            }
+          : undefined
         infos[key] =
           catalog && catalogRungs.length > 0
             ? {
@@ -707,12 +720,7 @@ export function buildReasoningLadderInfos(
                 source: 'catalog',
                 context: cap?.context,
                 ...contextFields,
-                catalog: {
-                  snapshotAt: index.snapshotAt,
-                  ...(index.fetchedAt ? { fetchedAt: index.fetchedAt } : {}),
-                  matchedBy: catalog.matchedBy,
-                  confidence: catalog.confidence,
-                },
+                ...(catalogProvenance ? { catalog: catalogProvenance } : {}),
                 ...(declaredBlock ? { declared: declaredBlock } : {}),
               }
             : {
@@ -720,6 +728,10 @@ export function buildReasoningLadderInfos(
                 source: 'unknown',
                 context: cap?.context,
                 ...contextFields,
+                // Gateway limits may be known even when models.dev has no
+                // reasoning ladder; keep the provenance so the UI can say
+                // where the context/output values came from.
+                ...(catalogProvenance ? { catalog: catalogProvenance } : {}),
                 ...(declaredBlock ? { declared: declaredBlock } : {}),
               }
       }
