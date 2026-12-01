@@ -2963,12 +2963,12 @@ export default function SettingsModal({
                     value={String(maxAgentSteps)}
                     onChange={(v) => onSelectMaxAgentSteps?.(Number(v))}
                     fullWidth
-                    options={[0, 20, 40, 60, 100, 200].map((n) => ({
+                    options={[0, 20, 40, 60, 100, 200, 400, 600, 800, 1000].map((n) => ({
                       value: String(n),
-                      label: n === 0 ? 'Default (200 steps)' : `Limit to ${n} steps`
+                      label: n === 0 ? 'Default (600 steps)' : `Limit to ${n} steps`
                     }))}
                   />
-                  <p className="hint">Caps the steps a single run may take (0 = SDK default of 200) — stops a runaway agent loop from burning tokens unattended.</p>
+                  <p className="hint">Caps the root agent steps a single run may take (0 = SDK default of 600; max 1000 = the run ledger ceiling). Turns that make no progress stop earlier automatically.</p>
                 </div>
 
                 <div className="settings-field-group">

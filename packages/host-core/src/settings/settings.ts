@@ -46,8 +46,8 @@ export type ReasoningEffort =
 export type ApprovalMode = 'balanced' | 'strict' | 'allow-all'
 
 /** #17 run-options guardrails: max steps per run (loop fuse) and cost mode.
- *  maxAgentSteps 0 = use the SDK default (200); costMode 'normal' is default. */
-export type RunMaxAgentSteps = number // 0 (default) or 1..100000
+ *  maxAgentSteps 0 = use the SDK default (600); costMode 'normal' is default. */
+export type RunMaxAgentSteps = number // 0 (default) or 1..1000
 export type RunCostMode = 'normal' | 'max' | 'lite'
 
 /** ADR-31: declared pricing block (USD per 1M tokens; catalog values are
@@ -427,7 +427,7 @@ export function loadSettings(): PersistedSettings {
     // a runaway or negative step cap into the SDK).
     if (typeof parsed.maxAgentSteps === 'number' && Number.isFinite(parsed.maxAgentSteps)) {
       const steps = Math.floor(parsed.maxAgentSteps)
-      base.maxAgentSteps = steps <= 0 ? 0 : Math.min(steps, 100_000)
+      base.maxAgentSteps = steps <= 0 ? 0 : Math.min(steps, 1_000)
     }
     if (parsed.costMode === 'max' || parsed.costMode === 'lite' || parsed.costMode === 'normal') {
       base.costMode = parsed.costMode
@@ -957,7 +957,7 @@ export function setGlobalSkillsEnabled(enabled: boolean): void {
 export function updateRunGuardrails(maxAgentSteps: number, costMode: RunCostMode): void {
   const s = loadSettings()
   const steps = Math.floor(Number(maxAgentSteps) || 0)
-  s.maxAgentSteps = steps <= 0 ? 0 : Math.min(steps, 100_000)
+  s.maxAgentSteps = steps <= 0 ? 0 : Math.min(steps, 1_000)
   s.costMode = costMode === 'max' || costMode === 'lite' ? costMode : 'normal'
   saveSettings(s)
 }

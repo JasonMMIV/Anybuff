@@ -455,7 +455,7 @@ export async function processStream(
           // Every attempt is failing the same way (not the one-off
           // deploy/network blip or thinking overrun this retry exists for).
           // Fail the turn with a clear message instead of burning up to
-          // maxAgentSteps (200) requests.
+          // the configured/default maxAgentSteps ceiling (600 by default).
           if (priorRecoveries >= MAX_CONSECUTIVE_STREAM_RECOVERIES) {
             logger.error(
               {

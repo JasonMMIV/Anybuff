@@ -24,6 +24,7 @@ import {
 } from '@codebuff/common/util/error'
 import { serializeCacheDebugCorrelation } from '@codebuff/common/util/cache-debug'
 import {
+  assistantMessage,
   dropUnansweredToolCalls,
   systemMessage,
   userMessage,
@@ -71,6 +72,12 @@ import {
   countTokensJson,
   countTokensMessages,
 } from './util/token-counter'
+import {
+  createTurnProgress,
+  NO_PROGRESS_STOP_MESSAGE,
+  NO_PROGRESS_STOP_THRESHOLD,
+} from './util/turn-progress'
+import type { StepToolCall } from './util/turn-progress'
 
 import type { AgentTemplate } from '@codebuff/common/types/agent-template'
 import type { TrackEventFn } from '@codebuff/common/types/contracts/analytics'
@@ -325,6 +332,8 @@ export const runAgentStep = async (
   shouldEndTurn: boolean
   messageId: string | null
   nResponses?: string[]
+  stepToolCalls?: StepToolCall[]
+  stepToolResults?: ToolMessage[]
 }> => {
   const {
     agentType,
@@ -360,6 +369,13 @@ export const runAgentStep = async (
 
   if (agentState.stepsRemaining <= 0) {
     logger.warn(
+      {
+        metric: 'agent_step_ceiling',
+        isSubagent: !!agentState.parentId,
+        agentId: agentTemplate.id,
+        model: agentTemplate.model,
+        runId: agentState.runId,
+      },
       `Detected too many consecutive assistant messages without user prompt`,
     )
 
@@ -569,6 +585,10 @@ export const runAgentStep = async (
         shouldEndTurn: true,
         messageId: null,
         nResponses: undefined,
+        // No step ran: report empty so the caller's turn-progress count never
+        // sees a stale step's calls.
+        stepToolCalls: [],
+        stepToolResults: [],
       }
     }
 
@@ -599,6 +619,9 @@ export const runAgentStep = async (
       shouldEndTurn: false,
       messageId: null,
       nResponses,
+      // The n>1 path runs outside the tool loop: no step calls to report.
+      stepToolCalls: [],
+      stepToolResults: [],
     }
   }
 
@@ -803,6 +826,8 @@ export const runAgentStep = async (
     shouldEndTurn,
     messageId,
     nResponses: undefined,
+    stepToolCalls: toolCalls,
+    stepToolResults: toolResults,
   }
 }
 
@@ -1155,6 +1180,11 @@ export async function loopAgentSteps(
   initialAgentState.systemPrompt = system
   initialAgentState.toolDefinitions = toolDefinitions
   let currentAgentState: AgentState = initialAgentState
+  // Root, non-programmatic turns only. A subagent keeps its own step ceiling,
+  // and programmatic work happens outside the steps recorded here.
+  const stopsOnNoProgress =
+    !initialAgentState.parentId && !agentTemplate.handleSteps
+  const turnProgress = createTurnProgress()
 
   // Convert tool definitions to Anthropic format for accurate token counting.
   // Tool definitions are stored as { [name]: { description, inputSchema } },
@@ -1378,6 +1408,8 @@ export async function loopAgentSteps(
         shouldEndTurn: llmShouldEndTurn,
         messageId,
         nResponses: generatedResponses,
+        stepToolCalls,
+        stepToolResults,
       } = await runAgentStep({
         ...params,
 
@@ -1440,6 +1472,37 @@ export async function loopAgentSteps(
           ),
         ]
         shouldEndTurn = false
+        turnProgress.reset()
+      } else {
+        const stepsWithoutProgress = turnProgress.recordStep(
+          stepToolCalls ?? [],
+          stepToolResults ?? [],
+        )
+        if (
+          stopsOnNoProgress &&
+          !shouldEndTurn &&
+          stepsWithoutProgress >= NO_PROGRESS_STOP_THRESHOLD
+        ) {
+          logger.warn(
+            {
+              metric: 'turn_no_progress_stopped',
+              stepsWithoutProgress,
+              llmStepNumber,
+              stepsRemaining: currentAgentState.stepsRemaining,
+              model: agentTemplate.model,
+              agentId: agentTemplate.id,
+              userId,
+              runId,
+            },
+            'Stopping a turn that has made no progress',
+          )
+          params.onResponseChunk(`${NO_PROGRESS_STOP_MESSAGE}\n\n`)
+          currentAgentState.messageHistory = [
+            ...currentAgentState.messageHistory,
+            assistantMessage(NO_PROGRESS_STOP_MESSAGE),
+          ]
+          break
+        }
       }
     }
 
