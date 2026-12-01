@@ -2975,10 +2975,17 @@ textarea {
 /* The docked panel above the composer owns the outer rhythm: only the card's
    vertical padding is dropped so the dock's own 8px inset is the whole gap
    above the title and below the last checklist item. Horizontal padding and
-   margin stay, keeping the checklist aligned exactly where it was. */
+   margin stay, keeping the checklist aligned exactly where it was.
+   The card is a column so the checklist can scroll under a pinned header —
+   see the dock rules below (long todo lists must never push the header, and
+   therefore the collapse affordance, above the viewport). */
 .todo-panel-dock .todo-card {
   padding-top: 0;
   padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .todo-card.collapsed .todo-header {
@@ -2991,6 +2998,12 @@ textarea {
   gap: var(--space-2);
   margin-bottom: var(--space-2);
   padding: 2px 0;
+}
+
+/* The dock's header is the collapse affordance. Keep it out of the scrolling
+   region so it remains clickable even when the checklist is long. */
+.todo-panel-dock .todo-header {
+  flex-shrink: 0;
 }
 
 .todo-header:hover {
@@ -3083,6 +3096,36 @@ textarea {
   background: var(--bg-elevated, var(--bg-1));
   animation: slideUp 0.2s ease-out;
   transition: padding 0.2s ease;
+  /* The main column never scrolls vertically: without a cap, a long checklist
+     grows the dock and pushes its header above the viewport, where the user
+     cannot click it to collapse. Bound the dock to a share of the visible
+     window; vh is the fallback, svh/dvh keep short Android WebViews honest.
+     A percentage of this flex item would not work (no definite height), so the
+     viewport units are intentional. */
+  max-height: min(40vh, 320px);
+  max-height: min(40svh, 320px);
+  max-height: min(40dvh, 320px);
+  display: flex;
+  flex-direction: column;
+  /* `.main` has overflow-x:hidden, which computes overflow-y to auto — a tall
+     dock makes the whole column scroll, and auto-scroll-to-composer can push
+     the header out of view. Let the dock shrink instead, but never below the
+     header itself: that header is the collapse control. */
+  min-height: 44px;
+  flex-shrink: 1;
+}
+
+/* Only the checklist scrolls; the header stays visible and clickable. */
+.todo-panel-dock .todo-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Touch targets enlarge the header to 44px; keep the dock's top/bottom inset
+   with it so a cramped WebView still shows the whole collapse affordance. */
+.is-webview .todo-panel-dock {
+  min-height: 60px;
 }
 
 /* Collapsed keeps the header anchored at the same 10px top inset as the
@@ -3090,6 +3133,9 @@ textarea {
    panel collapses downward without the title jumping. */
 .todo-panel-dock:has(.todo-card.collapsed) {
   padding: var(--space-2) var(--space-4) var(--space-1);
+  /* Header height already covers the only visible row; don't let the expanded
+     minimum hold the collapsed dock open (especially on WebView). */
+  min-height: 0;
 }
 
 @keyframes slideUp {
