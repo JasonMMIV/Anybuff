@@ -61,6 +61,12 @@ import {
 } from './utils/tab-selection'
 import { getReasoningOptionsForModel } from './utils/reasoning'
 import {
+  autoRetryStripText,
+  isAutoRetryStripVisible,
+  pruneExpiredRetryNotices,
+  type AutoRetryStripNotice,
+} from './utils/auto-retry-strip'
+import {
   terminalRunBody,
   terminalRunHeading,
   terminalRunKey,
@@ -203,22 +209,6 @@ function resumeBannerText(reason: string | undefined): string {
   }
 }
 
-const RETRY_REASON_LABELS: Record<string, string> = {
-  network: 'Network error',
-  timeout: 'Request timed out',
-  'rate-limit': 'Rate limit exceeded'
-}
-
-/** Live countdown line for the in-chat auto-retry strip. */
-function autoRetryStripText(
-  notice: { attempt: number; maxAttempts: number; nextAt: number; reason?: string },
-  now: number
-): string {
-  const label = RETRY_REASON_LABELS[notice.reason ?? ''] ?? 'Temporary issue'
-  const remaining = Math.max(0, Math.ceil((notice.nextAt - now) / 1000))
-  if (remaining <= 0) return `${label} — retrying now…`
-  return `${label} — retrying in ${remaining}s (attempt ${notice.attempt} of ${notice.maxAttempts})`
-}
 
 const PREVIEW_SETTINGS: UiSettings = {
   providers: [
@@ -373,14 +363,9 @@ export interface FollowupItem {
   label?: string
 }
 
-interface RetryNotice {
-  attempt: number
-  maxAttempts: number
-  nextAt: number
-  reason?: string
-  headline?: string
-  detail?: string
-}
+/** Renderer-side alias of the strip notice shape — one definition only
+ *  (utils/auto-retry-strip.ts), so the two can never drift apart. */
+type RetryNotice = AutoRetryStripNotice
 
 interface ApprovalPromptState {
   message: string
@@ -1565,14 +1550,29 @@ export default function App() {
     if (!nearBottom && Date.now() > navScrollUntilRef.current) revealChatNav()
   }, [revealChatNav])
 
-  // Tick while an auto-retry countdown is visible so its seconds stay live.
-  // (The #22 elapsed timer is a self-contained component with its own 1s
-  // clock — it must not re-render the whole App every second.)
+  // Tick while ANY auto-retry countdown is pending — not just the visible
+  // tab's — so a background task's notice also reaches its deadline and can be
+  // pruned. (The #22 elapsed timer is a self-contained component with its own
+  // 1s clock — it must not re-render the whole App every second.)
+  const hasPendingRetryNotice = Object.keys(retryNoticeByTask).length > 0
   useEffect(() => {
-    if (!activeRetryNotice) return
+    if (!hasPendingRetryNotice) return
+    // Seed the clock before the first tick: nowTick may be minutes old (it
+    // stops advancing once every notice is pruned), which would otherwise
+    // render a bogus "retrying in 600s" for up to one tick.
+    setNowTick(Date.now())
     const timer = setInterval(() => setNowTick(Date.now()), 500)
     return () => clearInterval(timer)
-  }, [activeRetryNotice])
+  }, [hasPendingRetryNotice])
+
+  // Prune EVERY stale notice as soon as its deadline passes, even when the
+  // host reconnects without re-emitting a terminal `run_status`. Pruning only
+  // the visible tab's notice used to leave a background task's expired entry
+  // behind, which flashed a stale "retrying in Ns" when that tab was opened.
+  useEffect(() => {
+    if (!hasPendingRetryNotice) return
+    setRetryNoticeByTask((prev) => pruneExpiredRetryNotices(prev, nowTick))
+  }, [hasPendingRetryNotice, nowTick])
 
   // SDK events → UI
   useEffect(() => {
@@ -2060,6 +2060,10 @@ export default function App() {
     if (isPreview) return
     const onUp = (): void => {
       setHostDown(false)
+      // A retry countdown that barely started before the socket dropped is
+      // meaningless once the host reconnects. Clear all stale notices so the
+      // warning never survives a recovery (per-task, ADR-38).
+      setRetryNoticeByTask({})
       // Round 12 symptom 3 self-heal: a cold-start getState that failed while
       // the socket was still connecting left the app on the welcome screen
       // with an empty sidebar even though the engine came up seconds later.
@@ -4597,6 +4601,11 @@ export default function App() {
   // a background run elsewhere is surfaced by its own TAB spinner instead.
   const viewTaskKey = activeViewTaskId ?? (isPreview ? activeTabId : null)
   const viewRunning = viewTaskKey !== null && runningTaskIds.has(viewTaskKey)
+  // An auto-retry notice is a transient warning, not a persistent run status.
+  // When the countdown has elapsed the retry attempt is starting (or the host
+  // already recovered), so the banner must disappear instead of freezing on
+  // "retrying now…" until some later terminal event happens to arrive.
+  const showAutoRetryStrip = isAutoRetryStripVisible(activeRetryNotice, viewRunning, nowTick)
   const viewStopping = viewTaskKey !== null && stoppingTaskIds.has(viewTaskKey)
   const activeRunStartedAt = viewTaskKey ? runStartedAtByTask[viewTaskKey] ?? null : null
   // Queue actions follow the active TAB, not the async-loaded view: sending a
@@ -5494,8 +5503,11 @@ export default function App() {
                   )}
                   </div>
 
-                  {activeRetryNotice && viewRunning && (
-                    <div className={`retry-strip reason-${activeRetryNotice.reason ?? 'network'}`}>
+                  {showAutoRetryStrip && activeRetryNotice && (
+                    <div
+                      className={`retry-strip reason-${activeRetryNotice.reason ?? 'network'}`}
+                      key={`${activeRetryNotice.nextAt}:${activeRetryNotice.attempt}`}
+                    >
                       <span className="spinner-ring retry-spinner" />
                       <span className="resume-text">
                         <span className="resume-text-main">{autoRetryStripText(activeRetryNotice, nowTick)}</span>
