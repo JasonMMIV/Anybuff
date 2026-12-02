@@ -7734,6 +7734,74 @@ select option {
   flex-shrink: 0;
 }
 
+/* Ask-user dock (multi-question banner above the composer).
+   The same failure mode as the docked TodoCard applies: a long question round
+   would grow the banner until its header — the only collapse affordance — was
+   pushed above the viewport. Cap the banner, scroll only the question list, and
+   keep the header plus Submit/Skip outside the scroll region. vh is the
+   fallback; svh/dvh keep short Android WebViews honest. */
+.ask-user-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  max-height: min(40vh, 320px);
+  max-height: min(40svh, 320px);
+  max-height: min(40dvh, 320px);
+  /* Never shrink below both pinned rows: flexbox can otherwise compress the
+     banner on a short window and `overflow:hidden` clips Submit/Skip. 104px
+     covers the 18px padding, two 18px header lines, 20px gaps, and the 24px
+     action row with a little headroom. */
+  min-height: 104px;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+
+.ask-user-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Keep the header at two lines even for the 120-char conversation titles the
+   host supplies; the height floor above depends on a predictable header. */
+.ask-user-header .resume-text > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Both pinned rows use 44px touch targets on Android. */
+.is-webview .ask-user-banner {
+  min-height: 128px;
+}
+
+/* Collapsed shows only the header, so the expanded floor would leave dead
+   space above the composer. Keep just enough room for the collapse control. */
+.ask-user-banner.collapsed {
+  min-height: 60px;
+}
+
+.ask-user-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* Only the questions scroll; the header and the action row stay reachable. */
+.ask-user-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* Activity timeline filters */
 .timeline-filters {
   display: flex;
