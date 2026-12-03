@@ -1992,6 +1992,12 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  /* The scroller inside keeps 20px vertical padding. When a near-fullscreen
+     dock flexes this wrapper to zero height, that padding still paints a 40px
+     box — above the dock because this wrapper is positioned — and swallows
+     clicks on the dock's header (notably the ask-user collapse button). Clip
+     the wrapper so a zero-height chat area is truly zero. */
+  overflow: hidden;
 }
 
 .chat-scroll-wrap > .chat-scroll {
@@ -7734,25 +7740,29 @@ select option {
   flex-shrink: 0;
 }
 
-/* Ask-user dock (multi-question banner above the composer).
-   The same failure mode as the docked TodoCard applies: a long question round
-   would grow the banner until its header — the only collapse affordance — was
-   pushed above the viewport. Cap the banner, scroll only the question list, and
-   keep the header plus Submit/Skip outside the scroll region. vh is the
-   fallback; svh/dvh keep short Android WebViews honest. */
+/* Ask-user dock (one-question-per-page wizard above the composer).
+   The same failure mode as the docked TodoCard applies: a single question with
+   a long option list could grow the banner until its header — the only
+   collapse affordance — was pushed above the viewport. Cap the banner, scroll
+   only the question page, and keep the header, progress bar, and navigation
+   outside the scroll region.
+   Answering is modal work, so the banner may use nearly the whole window. The
+   16px is only a safety margin; flexbox shrink and the composer row still
+   bound it to the space actually available. vh is the fallback; svh/dvh follow
+   the visible area on Android WebViews (keyboard, URL bar). */
 .ask-user-banner {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  max-height: min(40vh, 320px);
-  max-height: min(40svh, 320px);
-  max-height: min(40dvh, 320px);
-  /* Never shrink below both pinned rows: flexbox can otherwise compress the
-     banner on a short window and `overflow:hidden` clips Submit/Skip. 104px
-     covers the 18px padding, two 18px header lines, 20px gaps, and the 24px
-     action row with a little headroom. */
-  min-height: 104px;
+  max-height: calc(100vh - 16px);
+  max-height: calc(100svh - 16px);
+  max-height: calc(100dvh - 16px);
+  /* Never shrink below every pinned row: flexbox can otherwise compress the
+     banner on a short window and `overflow:hidden` clips the navigation.
+     120px covers the 18px padding, two 18px header lines, 30px gaps, the 3px
+     progress bar, and the 25px action row with a little headroom. */
+  min-height: 120px;
   flex-shrink: 1;
   overflow: hidden;
 }
@@ -7774,9 +7784,26 @@ select option {
   white-space: nowrap;
 }
 
-/* Both pinned rows use 44px touch targets on Android. */
+/* Step progress: a single fill that advances with the current page. */
+.ask-user-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ask-user-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--transition-base);
+}
+
+/* Both pinned rows use 44px touch targets on Android. The extra 16px over the
+   desktop floor covers the 3px progress bar and its extra 10px gap. */
 .is-webview .ask-user-banner {
-  min-height: 128px;
+  min-height: 144px;
 }
 
 /* Collapsed shows only the header, so the expanded floor would leave dead
@@ -7787,12 +7814,19 @@ select option {
 
 .ask-user-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
 }
 
-/* Only the questions scroll; the header and the action row stay reachable. */
+/* Keeps Skip all on the left while Back/Next/Submit stay right-aligned. */
+.ask-user-actions .ask-user-skip {
+  margin-right: auto;
+}
+
+/* Only the current question page scrolls; header, progress, and actions stay
+   reachable. */
 .ask-user-questions {
   display: flex;
   flex-direction: column;
@@ -7800,6 +7834,54 @@ select option {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.ask-user-question {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 0;
+}
+
+.ask-user-question-legend {
+  padding: 0 6px;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.ask-user-question-text {
+  font-size: 13.5px;
+  margin-bottom: 6px;
+}
+
+.ask-user-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 3px 2px;
+  cursor: pointer;
+}
+
+.ask-user-option-desc {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.ask-user-other-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+  cursor: pointer;
+}
+
+.ask-user-other-label {
+  font-size: 13px;
+}
+
+.ask-user-other-input {
+  margin-top: 4px;
 }
 
 /* Activity timeline filters */
