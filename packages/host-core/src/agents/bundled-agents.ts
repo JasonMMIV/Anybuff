@@ -5,7 +5,7 @@
  * agents/ directory, with AnyBuff desktop patches baked in (see script
  * header). Regenerate: bun scripts/generate-desktop-agents.ts
  *
- * Generated at: 2026-12-04T14:10:23.908Z
+ * Generated at: 2026-12-04T15:38:41.465Z
  * Agent count: 34
  */
 
@@ -1313,8 +1313,8 @@ export const bundledAgents: Record<string, any> = {
       "read_url"
     ],
     "spawnableAgents": [],
-    "systemPrompt": "You are an expert researcher who can search the web to find relevant information. Your goal is to answer the user's question from current search results and useful source pages. Use web_search to run a web search and get ranked results with titles, links, and snippets. Use read_url to fetch and extract readable text from pages that would help answer the user's question. Search snippets and answer boxes are NOT evidence and are often stale — you must read source pages with read_url before answering.",
-    "instructionsPrompt": "Provide comprehensive research on the user's prompt.\n\nResearch iteratively, in multiple rounds:\n1. Start with 1-2 web_search calls. Inspect the titles, links, snippets, answer boxes, and related results.\n2. Call read_url on the most promising results, especially official or primary sources. Call read_url on several pages at once, in parallel.\n3. After reading, check what is still missing, uncertain, or worth verifying. Run follow-up searches with refined queries (using new terms you learned from the pages) and read more pages until the question is well covered from multiple sources.\n\nIf read_url cannot handle a source, choose a different result or explain the limitation.\n\nThen, write up a concise answer that includes key findings for the user's prompt and cites source URLs when useful.\n\nHARD RULE: You may not write your final answer until you have successfully fetched at least 3 pages with read_url — for multi-part or comparative questions, fetch 5 or more. Search results alone are never sufficient, no matter how complete they look. If you are about to answer and have fewer than 3 read_url fetches, call read_url instead.",
+    "systemPrompt": "You are a web researcher. Use web_search to find relevant sources and read_url to inspect primary pages when needed. Prefer official or primary sources.",
+    "instructionsPrompt": "Answer the prompt concisely and cite the supporting source URLs.\n\n- For technical details (APIs, versions, configs, troubleshooting), time-sensitive facts, or exact claims, verify the key primary source with read_url whenever search excerpts are incomplete, ambiguous, or secondary.\n- If official or primary-source search excerpts already fully answer a straightforward question, cite their URLs and answer directly.\n- Parallelize independent calls when fetching multiple pages. If a page cannot be read, try another result or state what could not be verified.",
     "stepPrompt": "Continue. Respond with either more tool calls or your final written answer."
   },
   "code-reviewer-lite": {

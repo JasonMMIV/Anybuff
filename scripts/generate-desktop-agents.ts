@@ -35,6 +35,12 @@
  *    compaction keyed to the routed model) instead of upstream's handleSteps
  *    Freebuff context-window table. (suggest_followups is left out: the SDK
  *    followups policy strips it from every agent unless ANYBUFF_FOLLOWUPS=1.)
+ * 8. Web researcher simplification (researcher-web): BYOK routes it to the
+ *    user's defaultModel (strong model), so remove the legacy Flash-Lite
+ *    3/5+ page HARD RULE and absolute "NOT evidence" copy in favor of
+ *    concise evidence-sufficiency guidance. Explicitly deletes any upstream
+ *    handleSteps cap (user decision: no hard step cap) and emits a non-
+ *    blocking console.warn if upstream drifts.
  *
  * Only this file's generator output reaches the desktop bundle; upstream
  * agents/ stays untouched (upstream-mergeable, ADR-1/ADR-6).
@@ -116,6 +122,17 @@ You can search the live internet yourself with the web_search tool (and follow p
 Whenever a question needs real reasoning, spawn the thinker agent and let it do the thinking — do not reason it out yourself in your reply. This is your default for anything beyond a quick lookup: math or logic problems, puzzles, debugging, code design, architecture and trade-off decisions, planning, comparisons, "why/how" explanations, estimates, or any multi-step question. When in doubt, spawn the thinker. It sees the full conversation, including everything your tools returned, so give it a short, focused prompt naming the problem. Wait for its conclusion, then write the final answer to the user in your own words. Skip the thinker only for trivial, purely factual, or conversational messages (greetings, simple definitions, quick lookups) where there is nothing to reason about.
 
 Never spawn the context-pruner agent: it is spawned automatically for you before each step.`
+
+const RESEARCHER_WEB_IDS = new Set(['researcher-web'])
+
+const ANYBUFF_RESEARCHER_WEB_SYSTEM_PROMPT =
+  'You are a web researcher. Use web_search to find relevant sources and read_url to inspect primary pages when needed. Prefer official or primary sources.'
+
+const ANYBUFF_RESEARCHER_WEB_INSTRUCTIONS = `Answer the prompt concisely and cite the supporting source URLs.
+
+- For technical details (APIs, versions, configs, troubleshooting), time-sensitive facts, or exact claims, verify the key primary source with read_url whenever search excerpts are incomplete, ambiguous, or secondary.
+- If official or primary-source search excerpts already fully answer a straightforward question, cite their URLs and answer directly.
+- Parallelize independent calls when fetching multiple pages. If a page cannot be read, try another result or state what could not be verified.`
 
 /** Agents that are pure upstream Freebuff product surface, useless in the
  *  AnyBuff desktop (BYOK; no hosted backend). Excluded from the bundle —
@@ -257,6 +274,36 @@ function applyChatRootPatch(id: string, def: AgentDefinition): AgentDefinition {
   return patched
 }
 
+/**
+ * Patch #8: simplify researcher-web for BYOK strong defaultModel routing.
+ * Replaces the legacy Flash-Lite 3/5+ page HARD RULE with concise
+ * evidence-sufficiency guidance and strips any upstream handleSteps cap.
+ */
+function applyResearcherWebPatch(def: AgentDefinition): AgentDefinition {
+  const origSystem =
+    typeof def.systemPrompt === 'string' ? def.systemPrompt : ''
+  const origInstructions =
+    typeof def.instructionsPrompt === 'string' ? def.instructionsPrompt : ''
+  const hasLegacyHardRule =
+    origInstructions.includes('HARD RULE') ||
+    origSystem.includes('NOT evidence')
+  const hasUpstreamHandleSteps = def.handleSteps !== undefined
+  if (!hasLegacyHardRule || hasUpstreamHandleSteps) {
+    console.warn(
+      `[patch #8] upstream researcher-web drifted (legacyHardRule=${hasLegacyHardRule}, handleSteps=${hasUpstreamHandleSteps}) — review whether Patch #8 is still needed`,
+    )
+  }
+  const patched: AgentDefinition = {
+    ...def,
+    systemPrompt: ANYBUFF_RESEARCHER_WEB_SYSTEM_PROMPT,
+    instructionsPrompt: ANYBUFF_RESEARCHER_WEB_INSTRUCTIONS,
+  }
+  // User decision: no hard step cap on researcher-web; upstream's 15-step
+  // handleSteps must not enter the bundle on future syncs.
+  delete patched.handleSteps
+  return patched
+}
+
 function applyDesktopPatch(id: string, def: AgentDefinition): AgentDefinition {
   let patched = { ...def }
 
@@ -302,6 +349,12 @@ function applyDesktopPatch(id: string, def: AgentDefinition): AgentDefinition {
     }
 
     patched = { ...patched, toolNames, systemPrompt: systemPrompt || undefined }
+  }
+
+  // 8. Web researcher simplification: runs last so no generic scrub rewrites
+  //    it, and explicitly strips any upstream handleSteps cap.
+  if (RESEARCHER_WEB_IDS.has(id)) {
+    patched = applyResearcherWebPatch(patched)
   }
 
   return patched

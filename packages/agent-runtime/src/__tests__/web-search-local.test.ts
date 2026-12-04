@@ -265,6 +265,93 @@ describe('web_search providers', () => {
     }
   })
 
+  test('anysearch prefers non-empty content over snippet and ignores null/blank content', async () => {
+    const m = mockFetchByUrl([
+      {
+        match: (url) => url.includes('api.anysearch.com'),
+        respond: () =>
+          jsonResponse({
+            code: 0,
+            message: 'success',
+            data: {
+              results: [
+                {
+                  title: 'Prefer Content',
+                  url: 'https://example.com/c1',
+                  snippet: 'short snippet',
+                  content: 'fuller content text',
+                },
+                {
+                  title: 'Blank Content',
+                  url: 'https://example.com/c2',
+                  snippet: 'fallback two',
+                  content: '   ',
+                },
+                {
+                  title: 'Missing Content A',
+                  url: 'https://example.com/c3',
+                  snippet: 'fallback three',
+                  content: null,
+                },
+                {
+                  title: 'Missing Content B',
+                  url: 'https://example.com/c4',
+                  snippet: 'fallback four',
+                },
+              ],
+            },
+          }),
+      },
+    ])
+    try {
+      const { output } = await handleWebSearch(
+        makeParams({ query: 'test' }, { webSearch: { provider: 'anysearch' } }),
+      )
+      const value = (output[0] as any).value
+      expect(value.result).toContain('fuller content text')
+      expect(value.result).not.toContain('short snippet')
+      expect(value.result).toContain('fallback two')
+      expect(value.result).toContain('fallback three')
+      expect(value.result).toContain('fallback four')
+      expect(value.result).not.toContain('null')
+      expect(value.result).not.toContain('undefined')
+    } finally {
+      m.restore()
+    }
+  })
+
+  test('description cap preserves 2,500 chars and clips 2,501 chars', async () => {
+    const exact = 'a'.repeat(2500)
+    const over = 'b'.repeat(2501)
+    const m = mockFetchByUrl([
+      {
+        match: (url) => url.includes('api.firecrawl.dev'),
+        respond: () =>
+          jsonResponse({
+            success: true,
+            data: {
+              web: [
+                { url: 'https://example.com/exact', title: 'Exact', description: exact },
+                { url: 'https://example.com/over', title: 'Over', description: over },
+              ],
+            },
+          }),
+      },
+    ])
+    try {
+      const { output } = await handleWebSearch(
+        makeParams({ query: 'test' }, { webSearch: { provider: 'firecrawl' } }),
+      )
+      const value = (output[0] as any).value
+      expect(value.result).toContain(exact)
+      expect(value.result).not.toContain(`${exact}…`)
+      expect(value.result).toContain(`${'b'.repeat(2500)}…`)
+      expect(value.result).not.toContain(over)
+    } finally {
+      m.restore()
+    }
+  })
+
   test('anysearch surfaces a non-zero code as an error', async () => {
     const m = mockFetchByUrl([
       {
@@ -458,6 +545,50 @@ describe('web_search providers', () => {
     }
   })
 
+  test('brave merges extra_snippets, strips HTML, and deduplicates', async () => {
+    const m = mockFetchByUrl([
+      {
+        match: (url) => url.includes('api.search.brave.com'),
+        respond: () =>
+          jsonResponse({
+            web: {
+              results: [
+                {
+                  title: 'B Extra',
+                  url: 'https://example.com/be',
+                  description: 'Primary <strong>summary</strong> text',
+                  extra_snippets: [
+                    'Primary summary text',
+                    'summary',
+                    'Second <strong>excerpt</strong> here',
+                    'Second excerpt here',
+                    '   ',
+                    null,
+                    'Third excerpt',
+                  ],
+                },
+              ],
+            },
+          }),
+      },
+    ])
+    try {
+      const { output } = await handleWebSearch(
+        makeParams(
+          { query: 'test' },
+          { webSearch: { provider: 'brave', keys: { brave: 'brave-key' } } },
+        ),
+      )
+      const value = (output[0] as any).value
+      expect(value.result).toContain(
+        'Primary summary text\nSecond excerpt here\nThird excerpt',
+      )
+      expect(value.result).not.toContain('<strong>')
+    } finally {
+      m.restore()
+    }
+  })
+
   test('brave without a key is skipped and the next usable provider serves it', async () => {
     const m = mockFetchByUrl([
       { match: (url) => url.includes('api.firecrawl.dev'), respond: FIRECRAWL_OK },
@@ -509,6 +640,34 @@ describe('web_search providers', () => {
       expect(
         (call.init?.headers as Record<string, string>).Authorization,
       ).toBe('Bearer tv-key')
+    } finally {
+      m.restore()
+    }
+  })
+
+  test('tavily preserves 2,400-char content under the 2,500-char cap', async () => {
+    const longContent = 't'.repeat(2400)
+    const m = mockFetchByUrl([
+      {
+        match: (url) => url.includes('api.tavily.com'),
+        respond: () =>
+          jsonResponse({
+            results: [
+              { title: 'T Long', url: 'https://example.com/tl', content: longContent },
+            ],
+          }),
+      },
+    ])
+    try {
+      const { output } = await handleWebSearch(
+        makeParams(
+          { query: 'test', depth: 'deep' },
+          { webSearch: { provider: 'tavily', keys: { tavily: 'tv-key' } } },
+        ),
+      )
+      const value = (output[0] as any).value
+      expect(value.result).toContain(longContent)
+      expect(value.result).not.toContain(`${longContent}…`)
     } finally {
       m.restore()
     }

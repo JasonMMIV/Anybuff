@@ -47,8 +47,10 @@ const KEY_HELP: Record<WebSearchProviderId, string> = {
   tinyfish: 'https://agent.tinyfish.ai/api-keys',
 }
 
-/** Per-result description cap (Exa/AnySearch can return whole page bodies). */
-const MAX_DESCRIPTION_CHARS = 1_200
+/** Per-result description cap (trades modest search tokens for higher density:
+ *  standard 5 × 2,500 = 12.5K chars, deep 10 × 2,500 = 25K chars; preserves
+ *  Tavily's default 3 chunks and Exa/Brave excerpts without excess read_url). */
+const MAX_DESCRIPTION_CHARS = 2_500
 
 function resultLimit(depth: 'standard' | 'deep'): number {
   return depth === 'deep' ? 10 : 5
@@ -67,6 +69,15 @@ function clipDescription(value: string): string {
   return text.length > MAX_DESCRIPTION_CHARS
     ? `${text.slice(0, MAX_DESCRIPTION_CHARS)}…`
     : text
+}
+
+function firstNonEmptyText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const text = value.trim()
+    if (text) return text
+  }
+  return ''
 }
 
 function toResult(
@@ -134,7 +145,7 @@ async function searchFirecrawl(
         const item = toResult(
           m.title,
           m.url,
-          m.description ?? m.snippet ?? m.markdown ?? '',
+          firstNonEmptyText(m.description, m.snippet, m.markdown),
         )
         if (!item) continue
         items.push(item)
@@ -212,7 +223,7 @@ async function searchAnySearch(
       const item = toResult(
         m.title,
         m.url,
-        m.snippet ?? m.content ?? m.description ?? '',
+        firstNonEmptyText(m.content, m.snippet, m.description),
       )
       if (!item) continue
       results.push(item)
@@ -478,11 +489,24 @@ async function searchBrave(
       const m = raw as Record<string, unknown>
       // Brave decorates query terms with <strong> tags (text_decorations
       // defaults to true); the tool feeds plain text to the model.
-      const item = toResult(
-        m.title,
-        m.url,
-        stripHtml(String(m.description ?? m.snippet ?? '')),
-      )
+      const primary = stripHtml(firstNonEmptyText(m.description, m.snippet))
+      const parts: string[] = primary ? [primary] : []
+      if (Array.isArray(m.extra_snippets)) {
+        for (const rawSnippet of m.extra_snippets) {
+          if (typeof rawSnippet !== 'string') continue
+          const cleaned = stripHtml(rawSnippet)
+          if (!cleaned) continue
+          if (
+            parts.some(
+              (existing) => existing === cleaned || existing.includes(cleaned),
+            )
+          ) {
+            continue
+          }
+          parts.push(cleaned)
+        }
+      }
+      const item = toResult(m.title, m.url, parts.join('\n'))
       if (!item) continue
       results.push(item)
       if (results.length >= limit) break
@@ -538,7 +562,11 @@ async function searchTavily(
     for (const raw of list) {
       if (!raw || typeof raw !== 'object') continue
       const m = raw as Record<string, unknown>
-      const item = toResult(m.title, m.url, m.content ?? m.snippet ?? '')
+      const item = toResult(
+        m.title,
+        m.url,
+        firstNonEmptyText(m.content, m.snippet),
+      )
       if (!item) continue
       results.push(item)
       if (results.length >= limit) break
@@ -600,7 +628,11 @@ async function searchTinyfish(
       for (const raw of payload.results) {
         if (!raw || typeof raw !== 'object') continue
         const m = raw as Record<string, unknown>
-        const item = toResult(m.title, m.url, m.snippet ?? m.description ?? '')
+        const item = toResult(
+          m.title,
+          m.url,
+          firstNonEmptyText(m.snippet, m.description),
+        )
         if (!item) continue
         results.push(item)
         if (results.length >= limit) break
