@@ -173,8 +173,8 @@ function TokenRing({
   const pct = max > 0 ? Math.min(100, (used / max) * 100) : 0
   const colorClass = pct >= 90 ? 'tok-danger' : pct >= 70 ? 'tok-warn' : 'tok-normal'
 
-  const size = isWebView ? 23 : 15
-  const strokeWidth = isWebView ? 3.2 : 2.2
+  const size = isWebView ? 18 : 15
+  const strokeWidth = isWebView ? 2.6 : 2.2
   const center = size / 2
   const radius = center - strokeWidth / 2
   const circumference = 2 * Math.PI * radius

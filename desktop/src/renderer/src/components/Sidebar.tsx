@@ -381,7 +381,7 @@ export default function Sidebar(props: SidebarProps) {
 
       <div className="sidebar-bottom">
         <button
-          className="nav-item"
+          className="nav-item sidebar-settings-btn"
           onClick={() => {
             props.onSettings()
             props.onClose?.()

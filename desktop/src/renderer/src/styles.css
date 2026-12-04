@@ -760,9 +760,13 @@ textarea {
 }
 
 .sidebar-bottom {
-  padding: var(--space-2);
+  padding: 5px 8px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.sidebar-settings-btn {
+  padding: 6px 10px;
 }
 
 /* search */
@@ -972,7 +976,7 @@ textarea {
 }
 
 .topbar {
-  height: 46px;
+  height: 38px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -980,6 +984,8 @@ textarea {
   padding: 0 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-1);
+  position: relative;
+  z-index: 10;
 }
 
 .topbar-left,
@@ -1274,6 +1280,9 @@ textarea {
 
 .topbar .panel-toggle {
   flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   background: transparent;
   border-color: transparent;
   color: var(--text-1);
@@ -1283,6 +1292,12 @@ textarea {
   background: var(--bg-hover);
   border-color: transparent;
   color: var(--text-0);
+}
+
+.topbar-select-folder-btn,
+.topbar-set-key-btn {
+  --btn-padding-y: 4px;
+  --btn-padding-x: 10px;
 }
 
 .project-name {
@@ -3268,7 +3283,7 @@ textarea {
 /* ─── Composer ───────────────────────────────────────── */
 .composer-wrap {
   position: relative;
-  margin: 8px max(24px, calc((100% - 760px) / 2)) 16px;
+  margin: 6px max(24px, calc((100% - 760px) / 2)) 12px;
 }
 
 /* Drag & drop attachment overlay — covers the whole composer area while the
@@ -3660,7 +3675,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 7px;
+  margin-top: 6px;
 }
 
 .toolbar-left {
@@ -8848,6 +8863,22 @@ select option {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+.is-webview .topbar {
+  height: 42px;
+  min-height: 42px;
+  position: relative;
+  z-index: 10;
+}
+
+.is-webview .composer-wrap {
+  margin-top: 6px;
+  margin-bottom: 8px;
+}
+
+.is-webview .composer {
+  padding: 6px 10px;
+}
+
 /* Overlay safe-area discipline (edge-to-edge): every full-screen scrim/overlay
    lives INSIDE the safe area — the status bar and gesture bar are never
    covered, dimmed, or tap-intercepted. 100vw/100vh span the whole edge-to-edge
@@ -8882,25 +8913,35 @@ select option {
 .is-webview .mode-select .custom-select-trigger,
 .is-webview .model-select .custom-select-trigger,
 .is-webview .reasoning-select .custom-select-trigger {
-  padding: 6px 9px;
-  min-height: 36px;
+  position: relative;
+  padding: 4px 8px;
+  height: 34px;
+  min-height: 34px;
   min-width: 44px;
   border-radius: 7px;
-  gap: 6px;
+  gap: 5px;
+}
+
+.is-webview .mode-select .custom-select-trigger::after,
+.is-webview .model-select .custom-select-trigger::after,
+.is-webview .reasoning-select .custom-select-trigger::after {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
 }
 
 .is-webview .mode-select .custom-select-icon svg,
 .is-webview .model-select .custom-select-icon svg,
 .is-webview .reasoning-select .custom-select-icon svg {
-  width: 19px;
-  height: 19px;
+  width: 17px;
+  height: 17px;
 }
 
 .is-webview .mode-select .custom-select-chevron,
 .is-webview .model-select .custom-select-chevron,
 .is-webview .reasoning-select .custom-select-chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 
 .is-webview .mode-select,
@@ -8915,14 +8956,17 @@ select option {
 }
 
 .is-webview .token-ring-wrap.is-touchable {
+  position: relative;
   cursor: pointer;
-  /* One-row discipline: ring + cost stack vertically inside the same touch
-     target (44px floor below), so the toolbar's right side never grows
-     horizontally. `padding: 4px` comes from that floor rule. */
+  /* One-row discipline: ring + cost stack vertically inside a compact 34px
+     visual pill (::after expands the vertical hit area to 44px), so the
+     toolbar's right side stays aligned with the 34px triggers. */
   flex-direction: column;
   gap: 1px;
-  min-height: 36px;
-  min-width: 36px;
+  height: 34px;
+  min-height: 34px;
+  min-width: 44px;
+  padding: 2px 4px;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
@@ -8949,6 +8993,8 @@ select option {
    line — not the cost, not a large system font scale. */
 .is-webview .composer-toolbar {
   flex-wrap: nowrap;
+  padding: 0;
+  margin-top: 6px;
 }
 
 .is-webview .token-ring-wrap.is-touchable:active,
@@ -9195,8 +9241,13 @@ select option {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 14px 8px 14px;
+    height: 42px;
+    min-height: 42px;
+    padding: 0 8px 0 14px;
     border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    position: relative;
+    z-index: 10;
   }
 
   .sidebar-mobile-header .sidebar-title {
@@ -9253,8 +9304,8 @@ select option {
 
   /* Topbar Layout */
   .topbar {
-    height: 48px;
-    min-height: 48px;
+    height: 42px;
+    min-height: 42px;
     padding: 0 8px;
     gap: 6px;
   }
@@ -9321,8 +9372,7 @@ select option {
 
   /* Composer Toolbar */
   .composer-wrap {
-    margin-left: 8px;
-    margin-right: 8px;
+    margin: 6px 8px 8px;
   }
 
   /* Round-10 fix: NO overflow-x here. Once one axis scrolls, CSS computes
@@ -9332,7 +9382,8 @@ select option {
      already shrink (rules below); wrapping is the safety valve on very
      narrow screens instead of a clipping scroll container. */
   .composer-toolbar {
-    padding: 6px 8px;
+    padding: 0;
+    margin-top: 6px;
     gap: 4px;
     /* Narrow DESKTOP windows may wrap; the WebView is pinned to one row by
        `.is-webview .composer-toolbar` (higher specificity, cost folded into
@@ -9361,69 +9412,6 @@ select option {
     gap: 6px;
     margin-left: auto;
     flex-shrink: 0;
-  }
-
-  .is-webview .mode-select .custom-select-value,
-  .is-webview .model-select .custom-select-value,
-  .is-webview .reasoning-select .custom-select-value {
-    display: none;
-  }
-
-  .is-webview .mode-select .custom-select-trigger,
-  .is-webview .model-select .custom-select-trigger,
-  .is-webview .reasoning-select .custom-select-trigger {
-    padding: 6px 9px;
-    min-height: 36px;
-    min-width: 44px;
-    border-radius: 7px;
-    gap: 6px;
-  }
-
-  .is-webview .mode-select .custom-select-icon svg,
-  .is-webview .model-select .custom-select-icon svg,
-  .is-webview .reasoning-select .custom-select-icon svg {
-    width: 19px;
-    height: 19px;
-  }
-
-  .is-webview .mode-select .custom-select-chevron,
-  .is-webview .model-select .custom-select-chevron,
-  .is-webview .reasoning-select .custom-select-chevron {
-    width: 14px;
-    height: 14px;
-  }
-
-  .is-webview .model-select,
-  .is-webview .reasoning-select,
-  .is-webview .mode-select {
-    max-width: none;
-    width: auto;
-  }
-
-  .is-webview .token-ring-wrap.is-touchable {
-    cursor: pointer;
-    flex-direction: column;
-    gap: 1px;
-    min-height: 36px;
-    min-width: 36px;
-    border-radius: 7px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    user-select: none;
-    -webkit-tap-highlight-color: transparent;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
-  }
-
-  .is-webview .token-ring-wrap.is-touchable:active,
-  .is-webview .token-ring-wrap.expanded {
-    background: var(--bg-hover);
-    border: 1px solid var(--border);
-  }
-
-  .is-webview .cost-badge {
-    font-size: 13px;
-    padding: 2px 6px;
   }
 
   /* Settings Page on Mobile */
@@ -10105,9 +10093,18 @@ select option {
 }
 
 .is-webview .send-btn {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
   padding: 0;
+}
+
+.is-webview .send-btn::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
 }
 
 .is-webview .btn.icon-only {
@@ -10116,12 +10113,48 @@ select option {
   padding: 0;
 }
 
+.is-webview .btn.icon-only.panel-toggle {
+  position: relative;
+  width: 38px;
+  height: 34px;
+  min-width: 38px;
+  min-height: 34px;
+  padding: 0;
+}
+
+.is-webview .btn.icon-only.panel-toggle::after {
+  content: '';
+  position: absolute;
+  inset: -5px -3px;
+}
+
+.is-webview .project-name-btn {
+  position: relative;
+  min-height: 34px;
+}
+
+.is-webview .project-name-btn::after {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
+}
+
 .is-webview .topbar-select-folder-btn,
 .is-webview .topbar-set-key-btn {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  width: 38px;
+  height: 34px;
+  min-width: 38px;
+  min-height: 34px;
   padding: 0;
   justify-content: center;
+}
+
+.is-webview .topbar-select-folder-btn::after,
+.is-webview .topbar-set-key-btn::after {
+  content: '';
+  position: absolute;
+  inset: -5px -3px;
 }
 
 /* Hover-revealed message/footer controls → always visible + sized. */
@@ -10233,8 +10266,17 @@ select option {
 
 /* Chat composer + queue. */
 .is-webview .attach-btn {
-  min-width: 44px;
-  min-height: 44px;
+  position: relative;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.is-webview .attach-btn::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
 }
 
 .is-webview .chip-x {
@@ -10415,17 +10457,51 @@ select option {
 }
 
 .is-webview .sidebar-close-btn {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  width: 38px;
+  height: 34px;
+  min-width: 38px;
+  min-height: 34px;
+}
+
+.is-webview .sidebar-close-btn::after {
+  content: '';
+  position: absolute;
+  inset: -5px -3px;
+}
+
+.is-webview .sidebar-bottom {
+  padding: 4px 8px;
+}
+
+.is-webview .nav-item.sidebar-settings-btn {
+  position: relative;
+  height: 36px;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.is-webview .nav-item.sidebar-settings-btn::after {
+  content: '';
+  position: absolute;
+  inset: -4px -8px;
 }
 
 .is-webview .token-ring-wrap.is-touchable {
+  position: relative;
   min-width: 44px;
-  min-height: 44px;
-  /* 4px, not the 8px floor: the pill stacks ring + cost (23 + 1 + ~10px) and
-     must still fit the 44px touch target — an 8px pad grew the composer
-     toolbar to ~50px, and the whole point is a single 44px row. */
-  padding: 4px;
+  min-height: 34px;
+  height: 34px;
+  /* Compact 34px visual pill (18px ring + 1px gap + ~10px cost + 4px v-pad
+     ≈ 33px) aligned with the 34px toolbar triggers; ::after extends the
+     vertical touch target back to 44px without growing the row. */
+  padding: 2px 4px;
+}
+
+.is-webview .token-ring-wrap.is-touchable::after {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
 }
 
 .is-webview .cap-probe-btn {
@@ -10436,13 +10512,14 @@ select option {
   min-height: 88px;
 }
 
-/* The mode/model/reasoning triggers carry a 0,3,0-specificity 36px floor
-   earlier in this file; match its shape so 44px wins the cascade there too
-   (the generic `.is-webview .custom-select-trigger` alone would lose). */
+/* The mode/model/reasoning triggers carry a 0,3,0-specificity 34px visual
+   floor earlier in this file; keep 34px here while ::after { inset: -5px 0 }
+   maintains the 44px touch target without expanding the toolbar row. */
 .is-webview .mode-select .custom-select-trigger,
 .is-webview .model-select .custom-select-trigger,
 .is-webview .reasoning-select .custom-select-trigger {
-  min-height: 44px;
+  height: 34px;
+  min-height: 34px;
 }
 
 /* ─── Conversation navigation on narrow / touch layouts ───

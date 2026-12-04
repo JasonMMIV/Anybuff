@@ -28,7 +28,11 @@
  *   only from explicit width/min-width (padding-driven width is text-dependent).
  *   Mobile-scoped rules (`.is-webview` selector or `@media (max-width: 640px)`
  *   block) are the deciding pins for Android; base pins carry through as
- *   lower bounds. A target is a finding when its effective floor < 44px.
+ *   lower bounds. Negative-inset `::after` / `::before` hit-target expansion
+ *   on positioned elements (`position: relative|absolute|fixed|sticky`) is
+ *   added to the effective touch-target floor (descendant-scoped triggers such
+ *   as `.mode-select .custom-select-trigger` follow the shell-truth ancestor
+ *   rule below). A target is a finding when its effective floor < 44px.
  *
  * Finding semantics (fix discipline, guide §6 note 8 — Windows zero-regression)
  *   - decidingScope "mobile": an Android-scoped rule already pins it too
@@ -64,7 +68,7 @@ const SHRINK_IDIOM_PX = 8 // min-width:0/4/8px = "allow flex shrink", not a size
 
 // ── Interactive element harvesting (JSX tag scanner) ────────────────────────
 
-type InteractiveElement = { tag: string; classes: string[]; ref: string }
+export type InteractiveElement = { tag: string; classes: string[]; ref: string }
 
 /** Interactive-element instances (tag + class set) across the renderer TSX. */
 function harvestInteractiveElements(): InteractiveElement[] {
@@ -279,9 +283,9 @@ const DELEGATED_CONTAINER_CLASSES = new Set(['markdown', 'task-context-menu'])
 
 // ── CSS parsing ─────────────────────────────────────────────────────────────
 
-type CssScope = 'base' | 'is-webview' | 'mobile-640'
+export type CssScope = 'base' | 'is-webview' | 'mobile-640'
 
-type CssRule = {
+export type CssRule = {
   selector: string
   /** Per comma-part: the compounds (combinator-split) of that selector. */
   compounds: string[][]
@@ -309,7 +313,7 @@ function splitCompounds(part: string): string[] {
   return out
 }
 
-function parseCssRules(cssText: string): CssRule[] {
+export function parseCssRules(cssText: string): CssRule[] {
   // Comments → spaces (newline-preserving) so offsets stay stable.
   const src = cssText.replace(/\/\*[\s\S]*?\*\//g, (mm) =>
     mm.replace(/[^\n]/g, ' '),
@@ -404,9 +408,9 @@ function parseCssRules(cssText: string): CssRule[] {
  * mobile override of `--btn-padding-y` cannot masquerade as the base size;
  * mobile-scoped rules resolve against `any`.
  */
-type CustomProps = { base: Map<string, string>; any: Map<string, string> }
+export type CustomProps = { base: Map<string, string>; any: Map<string, string> }
 
-function collectCustomProps(rules: CssRule[]): CustomProps {
+export function collectCustomProps(rules: CssRule[]): CustomProps {
   const base = new Map<string, string>()
   const any = new Map<string, string>()
   for (const rule of rules) {
@@ -589,7 +593,7 @@ function ruleFloor(
 
 // ── Findings ────────────────────────────────────────────────────────────────
 
-type Finding = {
+export type Finding = {
   target: string
   tag: string
   decidingScope: 'base' | 'mobile'
@@ -598,6 +602,133 @@ type Finding = {
   shortfallPx: number
   decidingRules: Array<{ selector: string; scope: CssScope; floor: number }>
   refs: string[]
+}
+
+const SHELL_TRUTH_ANCESTOR = (a: string) =>
+  a === '.is-webview' || a.startsWith(':root') || a === 'html' || a === 'body'
+
+/**
+ * Resolve `inset` shorthand (1–4 values) + explicit `top`/`right`/`bottom`/
+ * `left` overrides into per-side pixel offsets.
+ */
+function parseInsetSides(
+  decls: Map<string, string>,
+  vars: Map<string, string>,
+): {
+  top: number | null
+  right: number | null
+  bottom: number | null
+  left: number | null
+} {
+  let top: number | null = null
+  let right: number | null = null
+  let bottom: number | null = null
+  let left: number | null = null
+
+  const insetRaw = decls.get('inset')
+  if (insetRaw) {
+    const resolved = substituteVars(insetRaw, vars)
+      .replace(/!important/i, '')
+      .trim()
+    if (!/%|calc\(/.test(resolved)) {
+      const parts = resolved.split(/\s+/).map((p) => parseLen(p, vars))
+      if (parts.every((p) => p != null)) {
+        const l = parts as number[]
+        if (l.length === 1) {
+          top = right = bottom = left = l[0]
+        } else if (l.length === 2) {
+          top = bottom = l[0]
+          right = left = l[1]
+        } else if (l.length === 3) {
+          top = l[0]
+          right = left = l[1]
+          bottom = l[2]
+        } else if (l.length >= 4) {
+          top = l[0]
+          right = l[1]
+          bottom = l[2]
+          left = l[3]
+        }
+      }
+    }
+  }
+
+  const t = parseLen(decls.get('top'), vars)
+  const r = parseLen(decls.get('right'), vars)
+  const b = parseLen(decls.get('bottom'), vars)
+  const l = parseLen(decls.get('left'), vars)
+  if (t != null) top = t
+  if (r != null) right = r
+  if (b != null) bottom = b
+  if (l != null) left = l
+
+  return { top, right, bottom, left }
+}
+
+/**
+ * Compute extra hit-target reach (px) contributed by mobile-scoped
+ * `::after` / `::before` pseudo-elements with negative `inset` / side offsets.
+ * Requires the element itself to establish a positioning context (`relative` /
+ * `absolute` / `fixed` / `sticky`) in at least one applicable rule.
+ */
+export function pseudoHitExpansion(
+  rules: CssRule[],
+  elementClasses: Set<string>,
+  relevantElementRules: CssRule[],
+  props: CustomProps,
+  axis: 'w' | 'h',
+): number {
+  const hasPositioningContext = relevantElementRules.some((r) => {
+    const pos = r.decls.get('position')
+    return (
+      pos === 'relative' ||
+      pos === 'absolute' ||
+      pos === 'fixed' ||
+      pos === 'sticky'
+    )
+  })
+  if (!hasPositioningContext) return 0
+
+  let maxExpansion = 0
+  for (const rule of rules) {
+    if (rule.scope === 'base') continue
+    if (rule.decls.get('position') !== 'absolute') continue
+    const content = rule.decls.get('content')
+    if (!content || content.trim() === 'none') continue
+    if (rule.decls.get('display') === 'none') continue
+    if (rule.decls.get('pointer-events') === 'none') continue
+
+    let applies = false
+    for (const part of rule.compounds) {
+      if (!part.length) continue
+      const ancestors = part.slice(0, -1)
+      if (ancestors.length && !ancestors.every(SHELL_TRUTH_ANCESTOR)) continue
+      const subject = part[part.length - 1]
+      const stripped = subject.replace(/::?(before|after)$/, '')
+      if (
+        stripped === subject ||
+        stripped.includes('[') ||
+        stripped.includes(':')
+      )
+        continue
+      const tokens = classesOfCompound(stripped)
+      if (!tokens.length) continue
+      if (tokens.every((t) => elementClasses.has(t))) {
+        applies = true
+        break
+      }
+    }
+    if (!applies) continue
+
+    const { top, right, bottom, left } = parseInsetSides(rule.decls, props.any)
+    const expansion =
+      axis === 'h'
+        ? Math.max(0, -(top ?? 0)) + Math.max(0, -(bottom ?? 0))
+        : Math.max(0, -(left ?? 0)) + Math.max(0, -(right ?? 0))
+    if (expansion > maxExpansion) maxExpansion = expansion
+  }
+
+  return maxExpansion
 }
 
 function classesOfCompound(compound: string): string[] {
@@ -645,12 +776,18 @@ function ruleAppliesTo(rule: CssRule, elementClasses: Set<string>): boolean {
 
 // ── Main ────────────────────────────────────────────────────────────────────
 
-function main() {
-  const cssPath = path.join(RENDERER_SRC, 'styles.css')
-  const rules = parseCssRules(fs.readFileSync(cssPath, 'utf8'))
+export function scanStylesheet(
+  cssText: string,
+  customElements?: InteractiveElement[],
+  stylesheetLabel = 'desktop/src/renderer/src/styles.css',
+) {
+  const rules = parseCssRules(cssText)
   const customProps = collectCustomProps(rules)
 
-  const elements = [...harvestInteractiveElements(), ...HINT_TARGET_ELEMENTS]
+  const elements = customElements ?? [
+    ...harvestInteractiveElements(),
+    ...HINT_TARGET_ELEMENTS,
+  ]
 
   // Deduplicate targets by tag+class-set, accumulating refs.
   type Target = { tag: string; classes: string[]; refs: string[] }
@@ -705,7 +842,15 @@ function main() {
         : 'base'
       const allPins = [...mobilePins, ...basePins]
       const floor = Math.max(...allPins.map((p) => p.floor))
-      if (floor >= TARGET_PX) continue
+      const pseudoExpand = pseudoHitExpansion(
+        rules,
+        classSet,
+        relevant,
+        customProps,
+        axis,
+      )
+      const effectiveFloor = floor + pseudoExpand
+      if (effectiveFloor >= TARGET_PX) continue
       // Stretched overlays: only report when a real min-* pin (not a padding
       // content estimate) keeps it below the floor.
       if (stretchesViewport) {
@@ -722,8 +867,8 @@ function main() {
         tag: target.tag,
         decidingScope,
         axis: axis === 'w' ? 'width' : 'height',
-        floorPx: Math.round(floor * 10) / 10,
-        shortfallPx: Math.round((TARGET_PX - floor) * 10) / 10,
+        floorPx: Math.round(effectiveFloor * 10) / 10,
+        shortfallPx: Math.round((TARGET_PX - effectiveFloor) * 10) / 10,
         decidingRules: allPins
           .sort((a, b) => b.floor - a.floor)
           .slice(0, 6)
@@ -739,11 +884,10 @@ function main() {
 
   findings.sort((a, b) => b.shortfallPx - a.shortfallPx)
 
-  // ── Output ──
   const meta = {
     generatedAt: new Date().toISOString(),
     targetPx: TARGET_PX,
-    stylesheet: path.relative(ROOT, cssPath).replaceAll('\\', '/'),
+    stylesheet: stylesheetLabel,
     rulesParsed: rules.length,
     interactiveElementsHarvested: elements.length,
     targetsAudited: targetMap.size,
@@ -753,6 +897,17 @@ function main() {
       base: findings.filter((f) => f.decidingScope === 'base').length,
     },
   }
+
+  return { meta, findings }
+}
+
+function main() {
+  const cssPath = path.join(RENDERER_SRC, 'styles.css')
+  const { meta, findings } = scanStylesheet(
+    fs.readFileSync(cssPath, 'utf8'),
+    undefined,
+    path.relative(ROOT, cssPath).replaceAll('\\', '/'),
+  )
 
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify({ ...meta, findings }, null, 2))
@@ -813,4 +968,4 @@ function main() {
   )
 }
 
-main()
+if (import.meta.main) main()
