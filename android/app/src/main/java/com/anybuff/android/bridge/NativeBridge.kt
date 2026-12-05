@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
 import android.util.Log
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
@@ -20,7 +21,13 @@ import com.anybuff.android.crypto.KeyVault
 import com.anybuff.android.engine.EngineLog
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * NativeBridge — the WebView ↔ Kotlin message channel (M-B3).
@@ -58,6 +65,7 @@ class NativeBridge(
         private const val TAG = "AnyBuffBridge"
         private const val OBJECT_NAME = "androidNative"
         private const val ALLOWED_ORIGIN = "https://appassets.androidplatform.net"
+        private const val MAX_IMAGE_BYTES = 64L * 1024 * 1024
 
         /**
          * Guest path of a folder the user picked in SAF that arrived with NO
@@ -357,6 +365,24 @@ class NativeBridge(
                             post(id, replyProxy) {
                                 put("ok", result.ok)
                                 result.error?.let { put("error", it) }
+                            }
+                        }
+                    }.start()
+                }
+                "downloadImage" -> {
+                    // Markdown image lightbox download. http(s) bytes are
+                    // fetched here (WebView CORS never applies) and data: URLs
+                    // are decoded locally; both land in Downloads/AnyBuff via
+                    // MediaStore. Network + disk I/O stay off the main thread.
+                    val url = msg.optString("url")
+                    val requestedName = msg.optString("filename")
+                    Thread {
+                        val result = downloadImage(url, requestedName)
+                        activity.runOnUiThread {
+                            post(id, replyProxy) {
+                                put("ok", result.ok)
+                                result.error?.let { put("error", it) }
+                                result.path?.let { put("path", it) }
                             }
                         }
                     }.start()
@@ -751,7 +777,7 @@ class NativeBridge(
     /* ── Gap #14 file actions (menu: Open externally / Download) ─────────── */
 
     /** Result of a native file action (open externally / download). */
-    private data class FileActionResult(val ok: Boolean, val error: String? = null)
+    private data class FileActionResult(val ok: Boolean, val error: String? = null, val path: String? = null)
 
     /**
      * Map a GUEST path (what the renderer/host sees inside proot — e.g.
@@ -955,6 +981,185 @@ class NativeBridge(
         }
     }
 
+    /**
+     * Markdown image lightbox download: accept http(s) or data: sources.
+     * Remote bytes are fetched HERE (WebView CORS never applies) and both
+     * routes stream into Downloads/AnyBuff via MediaStore. A 64 MB cap keeps
+     * a runaway URL from filling internal storage; the partially inserted
+     * MediaStore row is deleted when the copy fails.
+     */
+    private fun downloadImage(source: String, requestedName: String): FileActionResult {
+        if (source.isBlank()) return FileActionResult(false, "no image to save")
+        return try {
+            if (source.startsWith("data:", ignoreCase = true)) {
+                val comma = source.indexOf(',')
+                if (comma < 0) throw IllegalArgumentException("invalid data URL")
+                val meta = source.substring(5, comma)
+                val mime = meta.substringBefore(';').trim().ifBlank { "image/png" }
+                val encoded = source.substring(comma + 1)
+                val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                    Base64.decode(encoded, Base64.DEFAULT)
+                } else {
+                    Uri.decode(encoded).toByteArray(Charsets.UTF_8)
+                }
+                if (bytes.isEmpty()) throw IOException("the image is empty")
+                if (bytes.size.toLong() > MAX_IMAGE_BYTES) {
+                    throw IOException("the image is too large (64 MB limit)")
+                }
+                saveImageToDownloads(
+                    requestedName,
+                    mime,
+                    ByteArrayInputStream(bytes),
+                    bytes.copyOf(minOf(bytes.size, 512)),
+                )
+            } else {
+                val scheme = try {
+                    Uri.parse(source).scheme?.lowercase()
+                } catch (e: Exception) {
+                    null
+                }
+                if (scheme != "http" && scheme != "https") {
+                    return FileActionResult(false, "only http(s) or data image URLs can be downloaded")
+                }
+                val connection = URL(source).openConnection() as HttpURLConnection
+                connection.instanceFollowRedirects = true
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 30_000
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AnyBuff")
+                connection.setRequestProperty("Accept", "image/*,*/*;q=0.8")
+                try {
+                    val status = connection.responseCode
+                    if (status !in 200..299) throw IOException("image download failed (HTTP $status)")
+                    val mime = connection.contentType
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    if (mime != null && mime.startsWith("text/", ignoreCase = true)) {
+                        throw IOException("the URL did not return an image")
+                    }
+                    BufferedInputStream(connection.inputStream).use { input ->
+                        input.mark(512)
+                        val head = ByteArray(512)
+                        val headLength = input.read(head)
+                        input.reset()
+                        saveImageToDownloads(
+                            requestedName,
+                            mime,
+                            input,
+                            if (headLength > 0) head.copyOf(headLength) else ByteArray(0),
+                        )
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "downloadImage failed", e)
+            EngineLog.append(activity, "file: image download FAILED (${e.message})")
+            FileActionResult(false, e.message ?: "could not save the image")
+        }
+    }
+
+    private fun saveImageToDownloads(
+        requestedName: String,
+        declaredMime: String?,
+        input: InputStream,
+        head: ByteArray,
+    ): FileActionResult {
+        val knownMime = declaredMime
+            ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+            ?: mimeFor(requestedName)
+        val extension = imageExtensionForMime(knownMime) ?: sniffImageExtension(head) ?: ".png"
+        val name = safeImageName(requestedName, extension)
+        // Re-derive from the final name: an extensionless request corrected by
+        // magic bytes must report the matching MIME to MediaStore.
+        val mime = knownMime ?: mimeFor(name) ?: "image/png"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AnyBuff")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return FileActionResult(false, "could not write to Downloads")
+        var total = 0L
+        try {
+            activity.contentResolver.openOutputStream(uri)?.use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_IMAGE_BYTES) {
+                        throw IOException("the image is too large (64 MB limit)")
+                    }
+                    output.write(buffer, 0, read)
+                }
+            } ?: throw IOException("could not open Downloads output")
+            if (total == 0L) throw IOException("the image is empty")
+        } catch (e: Exception) {
+            // Never leave an invisible IS_PENDING=1 orphan behind.
+            try {
+                activity.contentResolver.delete(uri, null, null)
+            } catch (_: Exception) {
+                // best-effort cleanup
+            }
+            throw e
+        }
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        activity.contentResolver.update(uri, values, null, null)
+        EngineLog.append(activity, "file: image downloaded $name → Downloads/AnyBuff ($total bytes)")
+        return FileActionResult(true, path = "Downloads/AnyBuff/$name")
+    }
+
+    private fun imageExtensionForMime(mime: String?): String? = when (mime?.lowercase()?.substringBefore(';')?.trim()) {
+        "image/png" -> ".png"
+        "image/jpeg", "image/jpg" -> ".jpg"
+        "image/gif" -> ".gif"
+        "image/webp" -> ".webp"
+        "image/avif" -> ".avif"
+        "image/svg+xml" -> ".svg"
+        "image/bmp" -> ".bmp"
+        "image/x-icon", "image/vnd.microsoft.icon" -> ".ico"
+        "image/tiff" -> ".tiff"
+        "image/heic" -> ".heic"
+        "image/heif" -> ".heif"
+        else -> null
+    }
+
+    private fun sniffImageExtension(head: ByteArray): String? {
+        fun byteAt(index: Int): Int = head[index].toInt() and 0xff
+        if (head.size >= 8 && byteAt(0) == 0x89 && byteAt(1) == 0x50 && byteAt(2) == 0x4e && byteAt(3) == 0x47) return ".png"
+        if (head.size >= 3 && byteAt(0) == 0xff && byteAt(1) == 0xd8 && byteAt(2) == 0xff) return ".jpg"
+        if (head.size >= 6 && String(head, 0, 3, Charsets.US_ASCII) == "GIF") return ".gif"
+        if (head.size >= 12 &&
+            String(head, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(head, 8, 4, Charsets.US_ASCII) == "WEBP"
+        ) {
+            return ".webp"
+        }
+        if (head.size >= 2 && byteAt(0) == 0x42 && byteAt(1) == 0x4d) return ".bmp"
+        if (head.size >= 4 && byteAt(0) == 0 && byteAt(1) == 0 && byteAt(2) == 1 && byteAt(3) == 0) return ".ico"
+        val text = String(head, 0, minOf(head.size, 512), Charsets.UTF_8).trimStart().lowercase()
+        if (text.startsWith("<?xml") || text.startsWith("<svg")) return ".svg"
+        return null
+    }
+
+    private fun safeImageName(raw: String, extension: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { "image" }
+        val knownExtension = Regex(
+            "\\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif)$",
+            RegexOption.IGNORE_CASE,
+        )
+        if (knownExtension.containsMatchIn(cleaned)) return cleaned.take(120)
+        return cleaned.take(116) + extension
+    }
+
     private fun openExternal(url: String) {
         // Only http(s) — never allow renderer content (model output, links) to
         // reach file:/intent:/… handlers on the device.
@@ -1080,6 +1285,9 @@ class NativeBridge(
             // to host files (FileProvider ACTION_VIEW / MediaStore Downloads).
             openExternalFile: (path) => send('openExternalFile', { path }).then(r => ({ ok: r.ok !== false, error: r.error || null })),
             downloadFile: (path) => send('downloadFile', { path }).then(r => ({ ok: r.ok !== false, error: r.error || null })),
+            // Markdown image lightbox: the shell fetches http(s) itself (no
+            // WebView CORS) or decodes data: URLs, then writes Downloads/AnyBuff.
+            downloadImage: (imageUrl, filename) => send('downloadImage', { url: String(imageUrl || ''), filename: String(filename || '') }).then(r => ({ ok: r.ok !== false, canceled: false, path: r.path || null, error: r.error || null })),
             // Diagnostics export: full engine log → Android share sheet (.txt).
             shareEngineLog: () => send('shareLog').then(r => ({ ok: r.ok !== false, error: r.error || null })),
             // #8 conversation export: Markdown → cache/shared → share sheet.

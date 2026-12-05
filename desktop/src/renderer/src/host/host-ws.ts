@@ -95,6 +95,13 @@ export interface AnyBuffNativeBridge {
   /** Android-only (gap #14): copy a sandbox file into the device's public
    *  Downloads/AnyBuff folder (MediaStore — no storage permission needed). */
   downloadFile?(guestPath: string): Promise<{ ok: boolean; error?: string }>
+  /** Android-only: save a markdown image (http(s) URL or data: URL) into
+   *  Downloads/AnyBuff. Remote bytes are fetched natively so WebView CORS
+   *  never applies; resolves {ok, canceled?, path?, error?}. */
+  downloadImage?(
+    url: string,
+    defaultName?: string
+  ): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
   /** Android-only: hand the FULL engine diagnostics log to the Android share
    *  sheet as a .txt file (FileProvider + ACTION_SEND) — the dependable export
    *  path for bug reports; the WebView clipboard is unreliable on many OEM
@@ -803,6 +810,12 @@ export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
     saveFileCopy: async (payload: { path: string; defaultName?: string }) =>
       native?.downloadFile
         ? await native.downloadFile(payload.path)
+        : { ok: false, error: 'Not supported in this shell' },
+    // Markdown image download: Android fetches natively (no CORS) and writes
+    // through MediaStore; the browser demo has no native bridge.
+    downloadImage: async (payload: { url: string; defaultName?: string }) =>
+      native?.downloadImage
+        ? await native.downloadImage(payload.url, payload.defaultName)
         : { ok: false, error: 'Not supported in this shell' },
   }
 

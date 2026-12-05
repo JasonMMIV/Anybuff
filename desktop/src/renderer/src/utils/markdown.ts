@@ -17,6 +17,17 @@ const marked = new Marked(
   })
 )
 
+/** Attribute-safe escaping for the custom renderers below. DOMPurify sanitizes
+ *  afterwards, but escaping keeps the raw HTML well-formed (quotes in alt text
+ *  must never break out of the attribute). */
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
 marked.use({
   gfm: true,
   breaks: true,
@@ -24,6 +35,12 @@ marked.use({
     link({ href, title, text }) {
       const titleAttr = title ? ` title="${title}"` : ''
       return `<a href="${href}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`
+    },
+    image({ href, title, text }) {
+      const titleAttr = title ? ` title="${escapeAttribute(title)}"` : ''
+      // md-image is the delegated-click hook for the full-screen preview
+      // (ChatMessage's Markdown). Lazy loading keeps long transcripts cheap.
+      return `<img src="${escapeAttribute(href ?? '')}" alt="${escapeAttribute(text ?? '')}"${titleAttr} class="md-image" loading="lazy" decoding="async">`
     }
   }
 })

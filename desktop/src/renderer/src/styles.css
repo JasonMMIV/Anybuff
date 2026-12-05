@@ -2461,6 +2461,24 @@ textarea {
   height: auto;
 }
 
+/* Markdown images open the zoomable lightbox (delegated click in Markdown). */
+.markdown img.md-image {
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  -webkit-user-drag: none;
+}
+
+/* Zoom-in affordance only where a click actually opens the lightbox: chat
+   assistant bubbles (ChatMessage.Markdown). File previews reuse renderMarkdown
+   but have no delegated handler, so they keep the default cursor. */
+.assistant-bubble .markdown img.md-image {
+  cursor: zoom-in;
+}
+
+:root[data-theme='light'] .markdown img.md-image {
+  background: rgba(15, 23, 42, 0.04);
+}
+
 .markdown code {
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -4365,6 +4383,106 @@ select option {
   height: auto;
   object-fit: contain;
   border-radius: 4px;
+}
+
+/* ─── Markdown image lightbox (full-screen zoomable preview) ─────── */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #f8fafc;
+}
+
+/* Floating controls over the image — no top bar, the image owns the screen. */
+.image-lightbox-controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+}
+
+.image-lightbox-status {
+  min-width: 0;
+  max-width: min(60vw, 420px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.72);
+  font-size: 11.5px;
+  color: rgba(248, 250, 252, 0.78);
+}
+
+.image-lightbox-status.error {
+  color: #fca5a5;
+}
+
+.image-lightbox-btn {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  /* Dark scrim so the white glyph stays visible over bright images. */
+  background: rgba(10, 14, 22, 0.55);
+  backdrop-filter: blur(6px);
+  color: #f8fafc;
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.image-lightbox-btn:hover {
+  background: rgba(10, 14, 22, 0.82);
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+.image-lightbox-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.image-lightbox-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.image-lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  transform-origin: center center;
+  will-change: transform;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
 }
 
 .preview-loading {
@@ -8879,11 +8997,27 @@ select option {
    lives INSIDE the safe area — the status bar and gesture bar are never
    covered, dimmed, or tap-intercepted. 100vw/100vh span the whole edge-to-edge
    screen (including behind the system bars), so overlays must size against
-   this inset box instead. */
+   this inset box instead. The image lightbox is the deliberate exception: it
+   is a full-bleed media viewer (#5), so only its floating controls are kept
+   inside the safe area. */
 .is-webview .modal-backdrop,
 .is-webview .engine-down-overlay {
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
     env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+/* Full-bleed image: keep the floating buttons clear of the system bars. */
+.is-webview .image-lightbox-controls {
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+}
+
+/* 44px touch floor for the lightbox toolbar on Android. */
+.is-webview .image-lightbox-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
 }
 
 /* Dialogs cap against the inset backdrop, not the raw vh/dvh viewport. */

@@ -114,6 +114,9 @@ const api = {
   /** Save a copy of the file via the native save dialog (Download on desktop). */
   saveFileCopy: (payload: { path: string; defaultName?: string }) =>
     ipcRenderer.invoke('AnyBuff:saveFileCopy', payload),
+  /** Save a markdown image (http(s) or data URL) via the native save dialog. */
+  downloadImage: (payload: { url: string; defaultName?: string }) =>
+    ipcRenderer.invoke('AnyBuff:downloadImage', payload),
   /** Preview read: text ≤ 4 MB / images ≤ 8 MB (base64) — gap #14. */
   readFileData: (path: string) => ipcRenderer.invoke('AnyBuff:readFileData', path),
   saveSettings: (payload: unknown) => ipcRenderer.invoke('AnyBuff:saveSettings', payload),

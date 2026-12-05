@@ -1,5 +1,5 @@
 import './env-shim'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, Notification, screen, shell } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
 import { checkNow, initAutoUpdater, registerUpdaterIpc } from './updater'
@@ -206,6 +206,99 @@ function createWindow(): void {
 // All business channels (projects/tasks/settings/MCP/agents/files/runs) are
 // registered by registerHostIpc() against @codebuff/host-core (ADR-21).
 
+const MAX_IMAGE_BYTES = 64 * 1024 * 1024
+
+const IMAGE_EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/avif': '.avif',
+  'image/svg+xml': '.svg',
+  'image/bmp': '.bmp',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico',
+  'image/tiff': '.tiff',
+  'image/heic': '.heic',
+  'image/heif': '.heif'
+}
+
+const IMAGE_FILE_EXTENSION_RE = /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif)$/i
+
+function safeImageFileName(raw: string, extension: string | null): string {
+  const cleaned =
+    raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim() || 'image'
+  if (IMAGE_FILE_EXTENSION_RE.test(cleaned)) return cleaned.slice(0, 120)
+  return `${cleaned.slice(0, 116)}${extension ?? '.png'}`
+}
+
+/** Magic-byte fallback for hosts that omit Content-Type (or lie about it). */
+function sniffImageExtension(bytes: Buffer): string | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return '.png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return '.jpg'
+  if (bytes.length >= 6 && bytes.subarray(0, 3).toString('ascii') === 'GIF') return '.gif'
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return '.webp'
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return '.bmp'
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+    return '.ico'
+  }
+  const head = bytes.subarray(0, 512).toString('utf8').trimStart().toLowerCase()
+  if (head.startsWith('<?xml') || head.startsWith('<svg')) return '.svg'
+  return null
+}
+
+/** Resolve a markdown image source to bytes. Only http(s)/data are accepted —
+ *  model-authored markup must never make the main process read arbitrary
+ *  local paths. */
+async function readImageSource(source: string): Promise<{ bytes: Buffer; contentType: string | null }> {
+  if (/^data:/i.test(source)) {
+    const comma = source.indexOf(',')
+    if (comma === -1) throw new Error('Invalid data URL.')
+    const meta = source.slice(5, comma)
+    const contentType = meta.split(';')[0] || null
+    const encoded = source.slice(comma + 1)
+    const bytes = /;base64/i.test(meta)
+      ? Buffer.from(encoded, 'base64')
+      : Buffer.from(decodeURIComponent(encoded), 'utf8')
+    if (bytes.length === 0) throw new Error('The image is empty.')
+    if (bytes.length > MAX_IMAGE_BYTES) {
+      throw new Error('The image is too large to download (64 MB limit).')
+    }
+    return { bytes, contentType }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(source)
+  } catch {
+    throw new Error('Unsupported image URL.')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http(s) or data image URLs can be downloaded.')
+  }
+  const response = await net.fetch(parsed.toString(), { redirect: 'follow' })
+  if (!response.ok) throw new Error(`Image download failed (HTTP ${response.status}).`)
+  const declared = Number(response.headers.get('content-length') ?? 0)
+  if (declared > MAX_IMAGE_BYTES) {
+    throw new Error('The image is too large to download (64 MB limit).')
+  }
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.length === 0) throw new Error('The image is empty.')
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    throw new Error('The image is too large to download (64 MB limit).')
+  }
+  return { bytes, contentType: response.headers.get('content-type') }
+}
+
 function registerShellIpc(): void {
   /* ─── Window Controls (frameless title bar) ─────── */
   ipcMain.on('AnyBuff:windowMinimize', () => {
@@ -324,6 +417,56 @@ function registerShellIpc(): void {
     if (result.canceled || !result.filePath) return { ok: false, canceled: true }
     try {
       writeFileSync(result.filePath, readFileSync(src))
+      return { ok: true, path: result.filePath }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  // Markdown image download: fetch in the main process (no renderer CORS /
+  // CSP fetch), then hand the bytes to the native save dialog. Remote images
+  // are content-type/extension corrected; data: URLs are decoded locally.
+  ipcMain.handle('AnyBuff:downloadImage', async (_e, payload: { url?: string; defaultName?: string }) => {
+    const source = typeof payload?.url === 'string' ? payload.url : ''
+    if (!source) return { ok: false, error: 'No image to save.' }
+
+    let bytes: Buffer
+    let contentType: string | null = null
+    try {
+      ;({ bytes, contentType } = await readImageSource(source))
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+
+    const fallbackName = (() => {
+      if (/^data:/i.test(source)) return ''
+      try {
+        return decodeURIComponent(new URL(source).pathname.split('/').filter(Boolean).pop() ?? '')
+      } catch {
+        return ''
+      }
+    })()
+    const mime = contentType?.split(';')[0]?.trim().toLowerCase() ?? ''
+    const extension = IMAGE_EXT_BY_MIME[mime] ?? sniffImageExtension(bytes)
+    const requested =
+      typeof payload?.defaultName === 'string' && payload.defaultName.trim()
+        ? payload.defaultName
+        : fallbackName || 'image'
+    const name = safeImageFileName(requested, extension)
+
+    const result = await dialog.showSaveDialog({
+      title: 'Save image',
+      defaultPath: join(app.getPath('downloads'), name),
+      filters: [
+        {
+          name: 'Image',
+          extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'heif']
+        }
+      ]
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    try {
+      writeFileSync(result.filePath, bytes)
       return { ok: true, path: result.filePath }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }

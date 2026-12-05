@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from 'react'
 import { renderMarkdown } from '../utils/markdown'
+import ImageLightbox from './ImageLightbox'
 import {
   AlertCircleIcon,
   BoltIcon,
@@ -259,19 +260,30 @@ function formatMsgTime(ts?: number): string {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-/** Render markdown; code blocks carry a copy button (part of the HTML, delegated click). */
+/** Render markdown; code blocks carry a copy button and images open a zoomable
+ *  preview (both part of the HTML, handled by one delegated click). */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const [preview, setPreview] = useState<{ src: string; alt?: string } | null>(null)
+
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = (e.target as HTMLElement).closest('.code-copy')
-    if (!target) return
-    const pre = (target as HTMLElement).closest('pre')
-    if (pre) {
-      const clone = pre.cloneNode(true) as HTMLElement
-      clone.querySelector('.code-copy')?.remove()
-      copyText(clone.textContent ?? '')
-      target.classList.add('copied')
-      setTimeout(() => target.classList.remove('copied'), 1200)
+    const copyTarget = (e.target as HTMLElement).closest('.code-copy')
+    if (copyTarget) {
+      const pre = (copyTarget as HTMLElement).closest('pre')
+      if (pre) {
+        const clone = pre.cloneNode(true) as HTMLElement
+        clone.querySelector('.code-copy')?.remove()
+        copyText(clone.textContent ?? '')
+        copyTarget.classList.add('copied')
+        setTimeout(() => copyTarget.classList.remove('copied'), 1200)
+      }
+      return
     }
+
+    const img = (e.target as HTMLElement).closest('img.md-image') as HTMLImageElement | null
+    if (!img) return
+    // Markdown may wrap the image in a link; the preview is the intent here.
+    e.preventDefault()
+    setPreview({ src: img.currentSrc || img.src, alt: img.alt })
   }
 
   // renderMarkdown = marked.parse + hljs.highlight + DOMPurify.sanitize, all
@@ -280,11 +292,16 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdown(text), [text])
 
   return (
-    <div
-      className="markdown"
-      onClick={handleClick}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <>
+      <div
+        className="markdown"
+        onClick={handleClick}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      {preview && (
+        <ImageLightbox src={preview.src} alt={preview.alt} onClose={() => setPreview(null)} />
+      )}
+    </>
   )
 })
 

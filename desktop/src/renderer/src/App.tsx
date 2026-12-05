@@ -119,6 +119,7 @@ import {
 import type { TreeNode } from './components/FileTree'
 import FilePreviewModal from './components/FilePreviewModal'
 import { recordToolOutputForTrial, logPickOutcome } from './utils/trial-counter'
+import { hasOverlayBackLayer, popOverlayBackLayer } from './host/overlay-back-stack'
 import type { UiEvent } from '../../preload'
 
 interface UiSettings {
@@ -3625,8 +3626,12 @@ export default function App() {
       return -1
     }
     ;(window as unknown as { __ANYBUFF_BACK__?: AnyBuffBackProbe }).__ANYBUFF_BACK__ ??= {
-      canPop: () => topOpenIndex(backLayersRef.current) >= 0,
+      // Dynamic layers (e.g. the markdown image lightbox, rendered inside a
+      // memoized message) are opened from the page content and always layer
+      // OVER App's own overlays — pop them first.
+      canPop: () => hasOverlayBackLayer() || topOpenIndex(backLayersRef.current) >= 0,
       pop: () => {
+        if (popOverlayBackLayer()) return true
         const layers = backLayersRef.current
         const i = topOpenIndex(layers)
         // Invariant: ONE boolean flips per press — a duplicate consume
