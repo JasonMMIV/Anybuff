@@ -63,6 +63,86 @@ export function retargetDraftTab(
   return tabs.map((item) => (item.id === tabId ? { ...item, projectPath } : item))
 }
 
+/** Composer state fed into the pristine check (live state, never the cache). */
+export interface DraftCleanliness {
+  textEmpty: boolean
+  sessionEmpty: boolean
+  queueEmpty: boolean
+}
+
+/**
+ * Only an unsent draft (`taskId === null`) with no typed text, no composer
+ * extras (attachments / interview / !command output), and no queued messages
+ * may be replaced in place without losing user work.
+ *
+ * The tab's `selection` is deliberately ignored: switching mode/model on an
+ * otherwise empty draft is still a pristine draft — opening a history
+ * conversation takes its own persisted selection over, and retargeting the
+ * draft at another project keeps the stored selection.
+ */
+export function isPristineDraftTab(
+  tab: WorkspaceTab | null | undefined,
+  state: DraftCleanliness
+): boolean {
+  return Boolean(
+    tab &&
+      tab.taskId === null &&
+      state.textEmpty &&
+      state.sessionEmpty &&
+      state.queueEmpty
+  )
+}
+
+/**
+ * Replace an active pristine draft tab with a host conversation in place,
+ * preserving the tab id and its strip slot (consistent with `bindTabToTask`,
+ * avoiding DOM remount flicker while transitioning `activeViewTaskId`).
+ * Returns null if `tabId` is missing, `next.taskId` is empty, or the target
+ * is already a task tab.
+ */
+export function replaceDraftTabWithTask(
+  tabs: readonly WorkspaceTab[],
+  tabId: string | null,
+  next: Pick<WorkspaceTab, 'taskId' | 'projectPath' | 'title' | 'selection'>
+): WorkspaceTab[] | null {
+  if (!tabId || !next.taskId) return null
+  const target = tabs.find((item) => item.id === tabId)
+  if (!target || target.taskId !== null) return null
+  return tabs.map((item) =>
+    item.id === tabId
+      ? {
+          ...item,
+          taskId: next.taskId,
+          projectPath: next.projectPath,
+          title: next.title,
+          selection: next.selection,
+        }
+      : item
+  )
+}
+
+/**
+ * Pick the nearest surviving neighbour when one or more tabs are removed at
+ * once (e.g. removing a project with multiple open tabs). Prefers the next
+ * surviving tab to the right of `activeId`, then falls back leftwards.
+ */
+export function neighborTabAfterRemoval(
+  tabs: readonly WorkspaceTab[],
+  activeId: string | null,
+  removedIds: ReadonlySet<string>
+): WorkspaceTab | null {
+  if (!activeId) return tabs.find((tab) => !removedIds.has(tab.id)) ?? null
+  const idx = tabs.findIndex((tab) => tab.id === activeId)
+  if (idx < 0) return tabs.find((tab) => !removedIds.has(tab.id)) ?? null
+  for (let i = idx + 1; i < tabs.length; i++) {
+    if (!removedIds.has(tabs[i].id)) return tabs[i]
+  }
+  for (let i = idx - 1; i >= 0; i--) {
+    if (!removedIds.has(tabs[i].id)) return tabs[i]
+  }
+  return null
+}
+
 /** Neighbour to select after closing a tab (null when no tabs remain). */
 export function neighborTabAfterClose(
   tabs: readonly WorkspaceTab[],

@@ -18,6 +18,8 @@ interface RightPanelProps {
   onOpenFile: (path: string) => void
   events: UiEvent[]
   onClose?: () => void
+  /** Distinguishes "no project yet" from "no tab open on the zero-tab home". */
+  hasProjects?: boolean
 }
 
 /**
@@ -29,7 +31,7 @@ interface RightPanelProps {
  * lists changed files; clicking one opens its diff in a floating window.
  */
 export default function RightPanel(props: RightPanelProps) {
-  const { open, tab, onTab, cwd, selectedPath, onPreviewFile, onMenuFile, longPressEnabled, onOpenFile, events, onClose } = props
+  const { open, tab, onTab, cwd, selectedPath, onPreviewFile, onMenuFile, longPressEnabled, onOpenFile, events, onClose, hasProjects } = props
 
   return (
     <aside className={`activity-panel right-content-panel ${open ? 'open' : 'closed'}`}>
@@ -67,9 +69,15 @@ export default function RightPanel(props: RightPanelProps) {
           />
         </div>
       )}
-      {tab === 'files' && !cwd && <div className="panel-empty">Select a project folder first.</div>}
+      {tab === 'files' && !cwd && (
+        <div className="panel-empty">
+          {hasProjects ? 'No open tab.' : 'Select a project folder first.'}
+        </div>
+      )}
 
-      {tab === 'changes' && <ChangesPanel events={events} cwd={cwd} onOpenFile={onOpenFile} />}
+      {tab === 'changes' && (
+        <ChangesPanel events={events} cwd={cwd} onOpenFile={onOpenFile} hasProjects={hasProjects} />
+      )}
     </aside>
   )
 }

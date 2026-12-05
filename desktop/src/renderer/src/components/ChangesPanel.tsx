@@ -7,6 +7,8 @@ interface Props {
   events: UiEvent[]
   cwd: string | null
   onOpenFile: (path: string) => void
+  /** Distinguishes "no project yet" from "no tab open on the zero-tab home". */
+  hasProjects?: boolean
 }
 
 type DiffStatus = 'loading' | 'ok' | 'empty' | 'error'
@@ -32,7 +34,7 @@ const DEMO_DIFF = [
  * The diff itself is deliberately not rendered inline — clicking a row opens
  * it in the floating preview window (DiffPreviewModal).
  */
-export default function ChangesPanel({ events, cwd, onOpenFile }: Props) {
+export default function ChangesPanel({ events, cwd, onOpenFile, hasProjects }: Props) {
   const [diff, setDiff] = useState<FileDiff[]>([])
   const [status, setStatus] = useState<DiffStatus>('loading')
   const [previewPath, setPreviewPath] = useState<string | null>(null)
@@ -83,7 +85,11 @@ export default function ChangesPanel({ events, cwd, onOpenFile }: Props) {
 
   return (
     <div className="diff-view changes-view">
-      {!cwd && <div className="panel-empty">Select a project folder first.</div>}
+      {!cwd && (
+        <div className="panel-empty">
+          {hasProjects ? 'No open tab.' : 'Select a project folder first.'}
+        </div>
+      )}
       {cwd && status === 'loading' && <div className="panel-empty">Loading changes…</div>}
       {cwd && status === 'empty' && <div className="panel-empty">Git not initialized or no changes yet.</div>}
       {cwd && status === 'error' && <div className="panel-empty">Could not load changes.</div>}

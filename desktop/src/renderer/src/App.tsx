@@ -81,10 +81,13 @@ import {
 import { clampComposerSelection, composerDraftKey, createComposerDraft, EMPTY_COMPOSER_DRAFT, isComposerTextEmpty, type ComposerDraft } from './utils/composer-draft'
 import {
   findDraftTab,
+  isPristineDraftTab,
   makeTabId,
   moveWorkspaceTab,
   neighborTabAfterClose,
+  neighborTabAfterRemoval,
   projectInitial,
+  replaceDraftTabWithTask,
   retargetDraftTab,
   tabTitleFromPrompt,
   type TabDropEdge,
@@ -543,6 +546,14 @@ export default function App() {
    */
   const [notificationSound, setNotificationSound] = useState<boolean>(() => isNotificationSoundEnabled())
   const [cwd, setCwd] = useState<string | null>(null)
+  /**
+   * Remembered default project for tabs opened while no tab is active (the
+   * zero-tab home): titlebar `+`, Ctrl/Cmd+T and the sidebar's New Task must
+   * still know which project a fresh draft belongs to. `cwd` stays a single
+   * meaning — the ACTIVE tab's project, null on the home screen — so entering
+   * the home never writes `null` back to the host's last-opened cwd.
+   */
+  const [lastProjectPath, setLastProjectPath] = useState<string | null>(null)
   const [projectName, setProjectName] = useState('')
   const [branch, setBranch] = useState('')
   const [hasProvider, setHasProvider] = useState(false)
@@ -603,6 +614,19 @@ export default function App() {
   /** Seed for the next draft tab; mirrors the active tab's effective selection. */
   const newTabSelectionRef = useRef<TabSelection>(DEFAULT_TAB_SELECTION)
   const [projects, setProjects] = useState<ProjectRecord[]>([])
+  /**
+   * Project a new draft tab belongs to when `cwd` is null (zero-tab home): the
+   * remembered one while the host still lists it, else the first listed
+   * project. Membership is validated because every path that SETS
+   * `lastProjectPath` only ever ADDS projects (touchProject upserts) — a
+   * folder that vanished outside `onRemoveProject` (disk deletion, host cwd
+   * self-heal pruning) would otherwise be reopened by `+`/Ctrl+T and
+   * re-persisted via `saveCwd` as a dead draft tab.
+   */
+  const defaultProjectPath =
+    lastProjectPath && projects.some((p) => p.path === lastProjectPath)
+      ? lastProjectPath
+      : projects[0]?.path ?? null
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [fileCandidates, setFileCandidates] = useState<string[]>([])
 
@@ -776,6 +800,10 @@ export default function App() {
   projectsRef.current = projects
   const cwdRef = useRef(cwd)
   cwdRef.current = cwd
+  const lastProjectPathRef = useRef<string | null>(lastProjectPath)
+  lastProjectPathRef.current = lastProjectPath
+  const queuedMessagesRef = useRef(queuedMessages)
+  queuedMessagesRef.current = queuedMessages
   /** Terminal notifications already played/toasted (runId + status). */
   const notifiedTerminalRef = useRef<Set<string>>(new Set())
   /** Legacy-host project-busy fallback; not used by the current host. */
@@ -832,6 +860,36 @@ export default function App() {
   }, [])
 
   /**
+   * Whether the active tab is an untouched draft that may be replaced in place
+   * (open a history conversation, retarget at another project) without losing
+   * any user work.
+   *
+   * MUST read the LIVE composer state: `composerSessionsRef` is only written
+   * when the view switches away, so attachments / `/interview` / `!command`
+   * output added to the CURRENT tab would still look empty there.
+   */
+  const isActiveTabPristine = useCallback((): boolean => {
+    if (isAndroidShell) return false
+    const tab = workspaceTabsRef.current.find((t) => t.id === activeTabIdRef.current)
+    if (!tab || tab.taskId !== null) return false
+    // A queued message for this draft is being dispatched right now: its prompt
+    // is already out of the composer / queue, and the task id is only bound
+    // after the prompt bake. Never let a history click hijack that tab.
+    if (dispatchingTabIdsRef.current.has(tab.id)) return false
+    const liveText = composerRef.current?.snapshot()?.text ?? promptRef.current
+    const textEmpty = isComposerTextEmpty(liveText)
+    const sessionEmpty = isComposerSessionEmpty({
+      attachments: attachmentsRef.current,
+      interviewArmed: interviewArmedRef.current,
+      bashResults: pendingBashRef.current,
+    })
+    const queueEmpty = !queuedMessagesRef.current.some(
+      (m) => m.taskId == null && m.tabId === tab.id
+    )
+    return isPristineDraftTab(tab, { textEmpty, sessionEmpty, queueEmpty })
+  }, [isAndroidShell])
+
+  /**
    * The host record behind the active tab was deleted (e.g. a revert that could
    * not trim the last turn). Turn the tab back into a draft so it cannot point
    * at a dead task, keeping the restored message in the composer.
@@ -861,13 +919,24 @@ export default function App() {
     (projectPath: string | null): string => {
       const selection: TabSelection = { ...newTabSelectionRef.current }
       if (isAndroidShell) {
-        setWorkspaceTabs([{ id: MOBILE_TAB_ID, taskId: null, projectPath, title: 'New Task', selection }])
+        const nextTabs = [
+          { id: MOBILE_TAB_ID, taskId: null, projectPath, title: 'New Task', selection },
+        ]
+        workspaceTabsRef.current = nextTabs
+        setWorkspaceTabs(nextTabs)
         setActiveTabId(MOBILE_TAB_ID)
         activeTabIdRef.current = MOBILE_TAB_ID
         return MOBILE_TAB_ID
       }
       const id = makeTabId()
-      setWorkspaceTabs((prev) => [...prev, { id, taskId: null, projectPath, title: 'New Task', selection }])
+      // Keep the ref in lockstep: a second tab operation fired in the same
+      // tick would otherwise read the pre-append list and clobber this tab.
+      const nextTabs = [
+        ...workspaceTabsRef.current,
+        { id, taskId: null, projectPath, title: 'New Task', selection },
+      ]
+      workspaceTabsRef.current = nextTabs
+      setWorkspaceTabs(nextTabs)
       setActiveTabId(id)
       activeTabIdRef.current = id
       return id
@@ -1152,6 +1221,10 @@ export default function App() {
         }
       }
       setCwd(state.cwd)
+      if (state.cwd) {
+        setLastProjectPath(state.cwd)
+        lastProjectPathRef.current = state.cwd
+      }
       const runningIds = Array.isArray(state.runningTaskIds)
         ? state.runningTaskIds
         : state.runningTaskId
@@ -1183,6 +1256,8 @@ export default function App() {
   useEffect(() => {
     if (isPreview) {
       setCwd('~/demo-project')
+      setLastProjectPath('~/demo-project')
+      lastProjectPathRef.current = '~/demo-project'
       setProjectName('demo-project')
       setBranch('main')
       setHasProvider(true)
@@ -1254,9 +1329,10 @@ export default function App() {
     loadInitialState()
   }, [isPreview, loadInitialState])
 
-  // The tab strip always starts with one draft for the restored (or freshly
-  // picked) project. `createDraftTab` is idempotent in the sense that later
-  // folder picks append their own tab; this bootstrap runs at most once.
+  // The tab strip starts with one draft for the restored (or freshly picked)
+  // project — the "open and type" zero-click path. Runs at most once: after
+  // the last tab is closed the app stays on the zero-tab home (see
+  // `enterZeroTabHome`) instead of growing this bootstrap draft back.
   const tabsBootstrappedRef = useRef(false)
   useEffect(() => {
     if (tabsBootstrappedRef.current || !cwd) return
@@ -1266,7 +1342,15 @@ export default function App() {
 
   // Project name, git branch, @-file candidates, skills
   useEffect(() => {
-    if (!cwd) return
+    if (!cwd) {
+      // Zero-tab home (or no projects yet): the topbar must not keep the
+      // previous project's name / branch / completions.
+      setProjectName('')
+      setBranch('')
+      setFileCandidates([])
+      setSkills([])
+      return
+    }
     if (isPreview) {
       setFileCandidates(['src/calculator.js', 'src/index.js', 'README.md', 'package.json'])
       return
@@ -1298,7 +1382,10 @@ export default function App() {
   // ids with the same name). Re-resolves whenever the folder OR the mode
   // changes — Chat/Build/Plan roots have different spawnable sets.
   useEffect(() => {
-    if (!cwd) return
+    if (!cwd) {
+      setAgentMentions([])
+      return
+    }
     if (isPreview) {
       setAgentMentions([
         { id: 'researcher-web', displayName: 'Web Researcher' },
@@ -2020,13 +2107,17 @@ export default function App() {
   }, [isPreview])
 
   const openAgentWizard = useCallback(() => {
-    if (!cwd) {
+    // On the zero-tab home the active tab has no project (`cwd` is null); fall
+    // back to the remembered default so custom agents stay manageable there.
+    const targetCwd =
+      cwdRef.current ?? lastProjectPathRef.current ?? projectsRef.current[0]?.path ?? null
+    if (!targetCwd) {
       setNotice('Select a project folder before creating a custom agent.')
       return
     }
     setShowSettings(false)
     setShowAgentWizard(true)
-  }, [cwd])
+  }, [])
 
   /** #15：開啟診斷面板（Settings → About「Diagnostics」快捷按鈕）。
    *  Settings stays mounted underneath — the diagnostics modal (z-index 200)
@@ -2068,12 +2159,13 @@ export default function App() {
       // Round 12 symptom 3 self-heal: a cold-start getState that failed while
       // the socket was still connecting left the app on the welcome screen
       // with an empty sidebar even though the engine came up seconds later.
-      // The socket is demonstrably open now — if cwd is STILL unset, re-fetch
-      // the state. The null guard keeps an in-progress conversation untouched
-      // (mirrors the cwd dedupe discipline of the folder-pending handler).
+      // The socket is demonstrably open now — if the initial state was never
+      // bootstrapped, re-fetch it. `tabsBootstrappedRef` (not just a null cwd)
+      // keeps the ZERO-TAB home out: re-reading the persisted last project
+      // there would resurrect a project view with no tab to own it.
       // cwdRef (not a cwd dep) avoids re-registering the listener on every
       // project switch.
-      if (cwdRef.current == null) loadInitialState()
+      if (cwdRef.current == null && !tabsBootstrappedRef.current) loadInitialState()
     }
     window.addEventListener('anybuff:host-reconnected', onUp)
     return () => window.removeEventListener('anybuff:host-reconnected', onUp)
@@ -2088,7 +2180,10 @@ export default function App() {
       // Task page's project picker passes keepCurrentTab so the current DRAFT
       // tab is retargeted in place instead of stacking another tab.
       viewLoadSeqRef.current += 1
-      if (opts?.keepCurrentTab && retargetActiveDraftTab(path)) {
+      if (
+        (opts?.keepCurrentTab || (!isAndroidShell && isActiveTabPristine())) &&
+        retargetActiveDraftTab(path)
+      ) {
         // Attachments and pending `!command` output are project-relative.
         clearActiveComposerExtras()
       } else {
@@ -2101,7 +2196,10 @@ export default function App() {
           activeTabIdRef.current = existingDraft.id
         } else createDraftTab(path)
       }
+      cwdRef.current = path
       setCwd(path)
+      setLastProjectPath(path)
+      lastProjectPathRef.current = path
       autoScrollRef.current = true
       setChatItems([])
       setEvents([])
@@ -2111,7 +2209,14 @@ export default function App() {
       setResumeInfo(null)
       setViewTask(null)
     },
-    [clearActiveComposerExtras, createDraftTab, retargetActiveDraftTab, setViewTask],
+    [
+      clearActiveComposerExtras,
+      createDraftTab,
+      isActiveTabPristine,
+      isAndroidShell,
+      retargetActiveDraftTab,
+      setViewTask,
+    ]
   )
   const applyOpenedFolderRef = useRef(applyOpenedFolder)
   applyOpenedFolderRef.current = applyOpenedFolder
@@ -3085,6 +3190,14 @@ export default function App() {
    */
 
   useEffect(() => {
+    // Zero-tab home: there is no view to stash or restore. Early-returning
+    // (instead of writing the empty prompt to a `__new__:` bucket) keeps an
+    // already saved draft for a project intact and leaves the pure
+    // `composerDraftKey` contract (and its tests) untouched.
+    if (!isAndroidShell && !activeTabId) {
+      draftKeyRef.current = ''
+      return
+    }
     // Drafts are keyed per TAB, not per project: two new-chat tabs in the same
     // project must not share (and overwrite) each other's composer text. The
     // Android WebView has one stable tab, so it keeps the pre-tabs
@@ -3182,6 +3295,56 @@ export default function App() {
     setResumeInfo(null)
     setViewTask(null)
   }, [setViewTask])
+
+  /**
+   * Leave the tab strip empty and show the minimal welcome page (desktop only).
+   *
+   * Shared by "closed the last tab" and "removed the last project": both must
+   * end in exactly the same state. Runs in the background keep going (ADR-38) —
+   * their approval / ask_user prompts still render on the home page.
+   *
+   * Preconditions on the CALLER: the tab strip is already emptied AND queued
+   * messages for any discarded draft tab are already dropped (both current
+   * callers do; `closeWorkspaceTab` drops a draft's queue items,
+   * `onRemoveProject` filters the removed project's cwd/task ids). The
+   * defensive re-clear below discards leftover drafts but deliberately not
+   * queue items, so it must stay a backstop, not the primary path.
+   *
+   * Deliberately does NOT call `window.AnyBuff.saveCwd`: the host must keep the
+   * last-opened project so a restart still bootstraps its New Task tab.
+   */
+  const enterZeroTabHome = useCallback(() => {
+    // Cancel any in-flight snapshot / project lookup from the tab being left.
+    viewLoadSeqRef.current += 1
+    // Both callers already emptied the strip before arriving here; enforce the
+    // "zero tabs" guarantee defensively so it cannot drift into a no-active-tab
+    // strip if a future caller forgets.
+    if (workspaceTabsRef.current.length > 0) {
+      workspaceTabsRef.current.forEach(discardTabDraft)
+      workspaceTabsRef.current = []
+      setWorkspaceTabs([])
+    }
+    setActiveTabId(null)
+    activeTabIdRef.current = null
+    // Stop the draft-sync effect from writing the old text back into the map,
+    // and clear the live composer state so nothing survives on the home page.
+    draftKeyRef.current = ''
+    pendingComposerRestoreRef.current = null
+    setPrompt('')
+    setAttachments([])
+    attachmentsRef.current = []
+    setInterviewArmed(false)
+    interviewArmedRef.current = false
+    pendingBashRef.current = []
+    // Blank the view: no project name / branch, no floating panels.
+    setCwd(null)
+    cwdRef.current = null
+    setPreviewFile(null)
+    setFileMenu(null)
+    setProjectMenuOpen(false)
+    setNotice(null)
+    newTask()
+  }, [discardTabDraft, newTask])
 
   // Clicking Revert opens an in-app confirmation instead of blocking window.confirm.
   const requestRevert = useCallback(() => {
@@ -3949,7 +4112,10 @@ export default function App() {
 
   const onOpenProject = useCallback(
     async (path: string, opts?: { keepViewRequest?: boolean }) => {
-      if (path === cwd) return
+      // Compare against the REF, not a render snapshot: the zero-tab home clears
+      // `cwd` and a caller may immediately reopen the same project in the same
+      // tick — a stale closure `cwd` would wrongly refuse that open.
+      if (path === cwdRef.current) return
       if (isPreview) return
       // A task re-attach owns the sequence token itself; a standalone project
       // switch invalidates any snapshot that is still in flight.
@@ -3957,7 +4123,10 @@ export default function App() {
       const projectSeq = viewLoadSeqRef.current
       // Switching projects only changes the view — a running task keeps going
       // in the background and its history stays persisted in the main process.
+      cwdRef.current = path
       setCwd(path)
+      setLastProjectPath(path)
+      lastProjectPathRef.current = path
       // Persist the new project as the last-used one so a restart reopens it
       // instead of a stale/deleted folder (see the host-side cwd self-heal).
       void window.AnyBuff.saveCwd(path)
@@ -3980,7 +4149,7 @@ export default function App() {
       // relabel the newer project.
       if (viewLoadSeqRef.current === projectSeq) setProjectName(pname)
     },
-    [cwd, setViewTask]
+    [setViewTask]
   )
 
   const onOpenTask = useCallback(
@@ -4132,19 +4301,49 @@ export default function App() {
 
   /**
    * New-chat action: create a draft tab (for `projectPath`, else the current
-   * project) and reset the view. A run in another tab keeps going.
+   * project, else the remembered one on the zero-tab home) and reset the view.
+   * A run in another tab keeps going.
+   *
+   * `reusePristine` is the sidebar entry point: an already-empty draft can be
+   * repointed instead of piling up another blank tab. The titlebar `+` and
+   * Ctrl/Cmd+T deliberately leave it false — those are explicit "another tab"
+   * gestures.
    */
   const newTab = useCallback(
-    (projectPath?: string) => {
-      const path = projectPath ?? cwdRef.current
+    (projectPath?: string, opts?: { reusePristine?: boolean }) => {
+      const path =
+        projectPath ??
+        cwdRef.current ??
+        lastProjectPathRef.current ??
+        projectsRef.current[0]?.path ??
+        null
       if (!path && !isAndroidShell) return
+      if (path && opts?.reusePristine && isActiveTabPristine()) {
+        const active = workspaceTabsRef.current.find((t) => t.id === activeTabIdRef.current)
+        if (active && active.projectPath !== path) {
+          retargetActiveDraftTab(path)
+          clearActiveComposerExtras()
+          newTask()
+        }
+        if (cwdRef.current !== path) void onOpenProject(path)
+        setFocusSignal((n) => n + 1)
+        return
+      }
       // A per-project "+" must always create a fresh draft, even when an empty
       // draft already exists for that project.
       createDraftTab(path)
       newTask()
       if (path && path !== cwdRef.current) void onOpenProject(path)
     },
-    [createDraftTab, isAndroidShell, newTask, onOpenProject]
+    [
+      clearActiveComposerExtras,
+      createDraftTab,
+      isActiveTabPristine,
+      isAndroidShell,
+      newTask,
+      onOpenProject,
+      retargetActiveDraftTab,
+    ]
   )
 
   /** Project picker / sidebar project click: reuse that project's draft tab or add one. */
@@ -4228,6 +4427,26 @@ export default function App() {
         await onOpenTask(project, task)
         return
       }
+      // Pristine draft takeover: opening a history conversation from an
+      // untouched New Task reuses that tab (id + strip slot) instead of
+      // leaving a stray blank tab next to it. A dirty draft / task tab keeps
+      // its own work and gets a new tab instead.
+      const activeTab = workspaceTabsRef.current.find((t) => t.id === activeTabIdRef.current)
+      if (activeTab && isActiveTabPristine()) {
+        discardTabDraft(activeTab)
+        const replaced = replaceDraftTabWithTask(workspaceTabsRef.current, activeTab.id, {
+          taskId: task.id,
+          projectPath: project.path,
+          title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+          selection: task.selection,
+        })
+        if (replaced) {
+          workspaceTabsRef.current = replaced
+          setWorkspaceTabs(replaced)
+          await onOpenTask(project, task)
+          return
+        }
+      }
       const id = makeTabId()
       const nextTabs: WorkspaceTab[] = [
         ...workspaceTabsRef.current,
@@ -4245,7 +4464,7 @@ export default function App() {
       activeTabIdRef.current = id
       await onOpenTask(project, task)
     },
-    [isAndroidShell, onOpenTask]
+    [discardTabDraft, isActiveTabPristine, isAndroidShell, onOpenTask]
   )
 
   /** Close a tab (run, if any, keeps going; its task stays in the sidebar). */
@@ -4279,11 +4498,24 @@ export default function App() {
       if (next) {
         void activateWorkspaceTab(next)
         focusWorkspaceTab(next.id)
-      } else {
+      } else if (isAndroidShell) {
+        // The WebView has no titlebar; keep its single implicit tab alive.
         newTab()
+      } else {
+        // Last tab closed: stay in the app on the minimal home page. NEVER
+        // windowClose() here — `window-all-closed` would quit the app and kill
+        // background runs (ADR-38).
+        enterZeroTabHome()
       }
     },
-    [activateWorkspaceTab, discardTabDraft, focusWorkspaceTab, newTab]
+    [
+      activateWorkspaceTab,
+      discardTabDraft,
+      enterZeroTabHome,
+      focusWorkspaceTab,
+      isAndroidShell,
+      newTab,
+    ]
   )
 
   /**
@@ -4416,8 +4648,9 @@ export default function App() {
         return keys.size === prev.size ? prev : keys
       })
       if (openTab) {
-        // Closing the tab picks the neighbouring tab (or a fresh draft); the
-        // deleted conversation can never be re-opened from the strip.
+        // Closing the tab picks the neighbouring tab (or the zero-tab home
+        // when it was the last one); the deleted conversation can never be
+        // re-opened from the strip.
         closeWorkspaceTab(openTab.id)
       } else if (historyTask?.id === task.id || currentTaskRef.current === task.id) {
         newTask()
@@ -4518,33 +4751,39 @@ export default function App() {
         )
       )
       const tabsBefore = workspaceTabsRef.current
-      const activeTab = tabsBefore.find((t) => t.id === activeTabIdRef.current)
-      const activeWasRemoved = Boolean(activeTab && activeTab.projectPath === project.path)
-      const remainingTabs = tabsBefore.filter((t) => t.projectPath !== project.path)
+      // A project can own several open tabs: remove exactly that set, drop
+      // their cached drafts, and pick a neighbour that is NOT about to vanish
+      // too (a plain close-neighbour pick could land on another doomed tab).
+      const removedTabs = tabsBefore.filter((t) => t.projectPath === project.path)
+      removedTabs.forEach(discardTabDraft)
+      const removedIds = new Set(removedTabs.map((t) => t.id))
+      const activeWasRemoved = removedIds.has(activeTabIdRef.current ?? '')
+      const remainingTabs = tabsBefore.filter((t) => !removedIds.has(t.id))
       // Keep the ref in lockstep so an activation scheduled right below (and
       // any close fired before the render) sees the post-removal list.
       workspaceTabsRef.current = remainingTabs
       setWorkspaceTabs(remainingTabs)
+      // A removed project may still be the remembered default for new tabs.
+      if (lastProjectPathRef.current === project.path) {
+        const fallback = projectsRef.current.find((p) => p.path !== project.path)?.path ?? null
+        setLastProjectPath(fallback)
+        lastProjectPathRef.current = fallback
+      }
       if (activeWasRemoved) {
-        const next = neighborTabAfterClose(tabsBefore, activeTabIdRef.current ?? '')
+        const next = neighborTabAfterRemoval(tabsBefore, activeTabIdRef.current, removedIds)
         if (next) {
           void activateWorkspaceTab(next)
           focusWorkspaceTab(next.id)
         } else {
-          const fallback = projectsRef.current.find((p) => p.path !== project.path)
-          if (fallback) {
-            newTab(fallback.path)
-          } else {
-            // Last project removed: park on the welcome screen instead of
-            // leaving a draft pointed at a deleted folder.
-            createDraftTab(null)
-            setCwd(null)
-            newTask()
-          }
+          // Nothing left to show: park on the zero-tab home. Deliberately no
+          // `createDraftTab(null)` — a project-less New Task tab used to keep
+          // a dead folder name in the topbar and could not happen anywhere
+          // else once the zero-tab home owns this state.
+          enterZeroTabHome()
         }
       }
     },
-    [activateWorkspaceTab, createDraftTab, focusWorkspaceTab, newTab, newTask]
+    [activateWorkspaceTab, discardTabDraft, enterZeroTabHome, focusWorkspaceTab]
   )
 
   const onSearchJump = useCallback(
@@ -4887,6 +5126,85 @@ export default function App() {
 
   const models = settings.providers
 
+  /**
+   * Settings / AgentWizard project context: the active tab's project, else the
+   * remembered default — a user on the zero-tab home must still be able to
+   * manage the default project's Local Agents, MCP servers and Skills.
+   */
+  const effectiveSettingsCwd = cwd ?? defaultProjectPath
+
+  /**
+   * Blocking prompts from runs that no longer own a tab (ADR-38), in ONE place.
+   * A run may outlive its tab, so these banners must also mount on the
+   * zero-tab home: closing the last tab while a run waits for approval / an
+   * ask_user answer must never strand it behind an invisible UI.
+   */
+  const interactivePromptBanners = (
+    <>
+      {visibleApprovalRequest && (
+        <div className="resume-banner">
+          <span className="resume-icon" style={{ color: '#f59e0b' }}>🛡</span>
+          <span className="resume-text">
+            <strong>
+              Action requires approval
+              {visibleApprovalRequest.title ? ` · ${visibleApprovalRequest.title}` : ''}:
+            </strong>{' '}
+            {visibleApprovalRequest.message}
+          </span>
+          <button
+            className="btn primary small"
+            onClick={() => {
+              const target = visibleApprovalRequest
+              setApprovalRequest(null)
+              void window.AnyBuff.respondApproval({
+                approved: true,
+                promptId: target.promptId,
+                taskId: target.taskId,
+                runId: target.runId
+              })
+            }}
+          >
+            Allow
+          </button>
+          <button
+            className="btn ghost small"
+            onClick={() => {
+              const target = visibleApprovalRequest
+              setApprovalRequest(null)
+              void window.AnyBuff.respondApproval({
+                approved: false,
+                promptId: target.promptId,
+                taskId: target.taskId,
+                runId: target.runId
+              })
+            }}
+          >
+            Deny
+          </button>
+        </div>
+      )}
+
+      {visibleAskUser && visibleAskUser.questions.length > 0 && (
+        <AskUserBanner
+          key={visibleAskUser.seq}
+          questions={visibleAskUser.questions}
+          contextTitle={visibleAskUser.title}
+          onRespond={(payload) => {
+            const target = visibleAskUser
+            setPendingAskUser(null)
+            void window.AnyBuff.respondAskUser({
+              answers: payload.answers,
+              skipped: payload.skipped,
+              promptId: target.promptId,
+              taskId: target.taskId,
+              runId: target.runId
+            })
+          }}
+        />
+      )}
+    </>
+  )
+
   // True when the shell injected a native restart bridge (Android WebView).
   // Without it (browser preview) the Restart Engine button reloads the page
   // instead, and the hint below explains that reconnect is automatic.
@@ -5078,8 +5396,8 @@ export default function App() {
             type="button"
             className="titlebar-new-tab"
             onClick={() => newTab()}
-            disabled={!cwd}
-            title={cwd ? 'New tab (Ctrl+T)' : 'Select a project folder first'}
+            disabled={!defaultProjectPath}
+            title={defaultProjectPath ? 'New tab (Ctrl+T)' : 'Select a project folder first'}
             aria-label="New tab"
           >
             <PlusIcon size={14} />
@@ -5101,9 +5419,9 @@ export default function App() {
         )}
       </header>
       <div className="app-body">
-        {showAgentWizard && cwd ? (
+        {showAgentWizard && effectiveSettingsCwd ? (
           <AgentWizardModal
-            cwd={cwd}
+            cwd={effectiveSettingsCwd}
             onClose={() => {
               setShowAgentWizard(false)
               setShowSettings(true)
@@ -5133,7 +5451,7 @@ export default function App() {
               chatNavButtons={chatNavButtons}
               onSelectChatNavButtons={setChatNavButtons}
               initialTab={settingsTab}
-              cwd={cwd}
+              cwd={effectiveSettingsCwd}
               maxAgentSteps={maxAgentSteps}
               onSelectMaxAgentSteps={onMaxAgentStepsChange}
               costMode={costMode}
@@ -5170,7 +5488,7 @@ export default function App() {
             <Sidebar
               open={leftOpen}
               onClose={() => setLeftOpen(false)}
-              onNewTask={newTab}
+              onNewTask={(projectPath) => newTab(projectPath, { reusePristine: true })}
               searchOpen={searchOpen}
               onToggleSearch={() => setSearchOpen((v) => !v)}
               searchQuery={searchQuery}
@@ -5281,7 +5599,9 @@ export default function App() {
                   )}
                 </div>
                 <div className="topbar-right">
-                  {!cwd && (
+                  {/* Only with no projects at all: with projects present the
+                      zero-tab home opens them from the sidebar / `+`. */}
+                  {!cwd && projects.length === 0 && (
                     <button className="btn primary topbar-select-folder-btn" onClick={() => void selectFolder()} title="Select Folder">
                       <FolderIcon size={14} /> <span className="topbar-btn-text">Select Folder</span>
                     </button>
@@ -5324,21 +5644,29 @@ export default function App() {
               })()}
 
               {!cwd ? (
-                <div className="welcome">
-                  <div className="welcome-logo">
-                    <AppIcon size={72} />
+                <>
+                  {/* Minimal zero-tab home: the logo/wordmark only. Project and
+                      history entry points already live in the sidebar — no
+                      duplicate CTA here once a project exists. */}
+                  <div className="welcome">
+                    <div className="welcome-logo">
+                      <AppIcon size={72} />
+                    </div>
+                    <h1>Anybuff</h1>
+                    <p className="welcome-sub">Use any model with a team of specialized sub-agents.</p>
+                    {projects.length === 0 && (
+                      <button className="btn primary big" onClick={() => void selectFolder()}>
+                        <FolderIcon size={16} /> Select a Project Folder
+                      </button>
+                    )}
+                    {!hasProvider && (
+                      <button className="link-btn" onClick={() => setShowSettings(true)}>
+                        No provider configured? Open Settings →
+                      </button>
+                    )}
                   </div>
-                  <h1>Anybuff</h1>
-                  <p className="welcome-sub">Use any model with a team of specialized sub-agents.</p>
-                  <button className="btn primary big" onClick={() => void selectFolder()}>
-                    <FolderIcon size={16} /> Select a Project Folder
-                  </button>
-                  {!hasProvider && (
-                    <button className="link-btn" onClick={() => setShowSettings(true)}>
-                      No provider configured? Open Settings →
-                    </button>
-                  )}
-                </div>
+                  {interactivePromptBanners}
+                </>
               ) : (
                 <>
                   <div className="chat-scroll-wrap">
@@ -5545,67 +5873,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {visibleApprovalRequest && (
-                    <div className="resume-banner">
-                      <span className="resume-icon" style={{ color: '#f59e0b' }}>🛡</span>
-                      <span className="resume-text">
-                        <strong>
-                          Action requires approval
-                          {visibleApprovalRequest.title ? ` · ${visibleApprovalRequest.title}` : ''}:
-                        </strong>{' '}
-                        {visibleApprovalRequest.message}
-                      </span>
-                      <button
-                        className="btn primary small"
-                        onClick={() => {
-                          const target = visibleApprovalRequest
-                          setApprovalRequest(null)
-                          void window.AnyBuff.respondApproval({
-                            approved: true,
-                            promptId: target.promptId,
-                            taskId: target.taskId,
-                            runId: target.runId
-                          })
-                        }}
-                      >
-                        Allow
-                      </button>
-                      <button
-                        className="btn ghost small"
-                        onClick={() => {
-                          const target = visibleApprovalRequest
-                          setApprovalRequest(null)
-                          void window.AnyBuff.respondApproval({
-                            approved: false,
-                            promptId: target.promptId,
-                            taskId: target.taskId,
-                            runId: target.runId
-                          })
-                        }}
-                      >
-                        Deny
-                      </button>
-                    </div>
-                  )}
-
-                  {visibleAskUser && visibleAskUser.questions.length > 0 && (
-                    <AskUserBanner
-                      key={visibleAskUser.seq}
-                      questions={visibleAskUser.questions}
-                      contextTitle={visibleAskUser.title}
-                      onRespond={(payload) => {
-                        const target = visibleAskUser
-                        setPendingAskUser(null)
-                        void window.AnyBuff.respondAskUser({
-                          answers: payload.answers,
-                          skipped: payload.skipped,
-                          promptId: target.promptId,
-                          taskId: target.taskId,
-                          runId: target.runId
-                        })
-                      }}
-                    />
-                  )}
+                  {interactivePromptBanners}
                   {activeTodos.length > 0 && viewRunning && (
                     <div className="todo-panel-dock">
                       <TodoCard todos={activeTodos} collapsed={todoPanelCollapsed} onToggleCollapse={() => setTodoPanelCollapsed((c) => !c)} />
@@ -5682,6 +5950,7 @@ export default function App() {
               longPressEnabled={longPressEnabled}
               onOpenFile={(path) => openPreviewByPath(path)}
               events={events}
+              hasProjects={projects.length > 0}
             />
           </>
         )}

@@ -7,10 +7,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
   findDraftTab,
+  isPristineDraftTab,
   makeTabId,
   moveWorkspaceTab,
   neighborTabAfterClose,
+  neighborTabAfterRemoval,
   projectInitial,
+  replaceDraftTabWithTask,
   retargetDraftTab,
   tabTitleFromPrompt,
   type WorkspaceTab,
@@ -115,6 +118,102 @@ describe('retargetDraftTab', () => {
     const tabs = [{ ...tab('a', null), selection }]
     const next = retargetDraftTab(tabs, 'a', '~/q')
     expect(next?.[0].selection).toEqual(selection)
+  })
+})
+
+describe('isPristineDraftTab', () => {
+  const clean = { textEmpty: true, sessionEmpty: true, queueEmpty: true }
+
+  test('an unsent draft with no text, extras or queue is pristine', () => {
+    expect(isPristineDraftTab(tab('a', null), clean)).toBe(true)
+  })
+
+  test('a task tab is never pristine (it owns a host conversation)', () => {
+    expect(isPristineDraftTab(tab('a', 'task-1'), clean)).toBe(false)
+  })
+
+  test('any live state — text, composer extras or queued messages — makes it dirty', () => {
+    expect(isPristineDraftTab(tab('a', null), { ...clean, textEmpty: false })).toBe(false)
+    expect(isPristineDraftTab(tab('a', null), { ...clean, sessionEmpty: false })).toBe(false)
+    expect(isPristineDraftTab(tab('a', null), { ...clean, queueEmpty: false })).toBe(false)
+  })
+
+  test('a selection-only change still counts as pristine', () => {
+    const selected = {
+      ...tab('a', null),
+      selection: { mode: 'plan' as const, model: 'p/m', reasoningEffort: 'high' },
+    }
+    expect(isPristineDraftTab(selected, clean)).toBe(true)
+  })
+
+  test('a missing tab is never pristine', () => {
+    expect(isPristineDraftTab(null, clean)).toBe(false)
+    expect(isPristineDraftTab(undefined, clean)).toBe(false)
+  })
+})
+
+describe('replaceDraftTabWithTask', () => {
+  const next = {
+    taskId: 'task-9',
+    projectPath: '~/q',
+    title: 'fix the button',
+    selection: { mode: 'plan' as const },
+  }
+
+  test('replaces a draft tab in place, keeping its id and strip slot', () => {
+    const tabs = [tab('a', 'task-1'), tab('b', null), tab('c', 'task-3')]
+    const replaced = replaceDraftTabWithTask(tabs, 'b', next)
+    expect(replaced).not.toBeNull()
+    expect(replaced?.map((item) => item.id)).toEqual(['a', 'b', 'c'])
+    expect(replaced?.[1]).toMatchObject({ id: 'b', ...next })
+    expect(replaced?.[0]).toBe(tabs[0])
+    expect(replaced?.[2]).toBe(tabs[2])
+    // Pure: the input list and the replaced tab are never mutated.
+    expect(tabs[1]).toMatchObject({ id: 'b', taskId: null, title: 'New Task' })
+    expect(replaced).not.toBe(tabs)
+  })
+
+  test('refuses a task tab, a missing id, a null id or an empty task id', () => {
+    const tabs = [tab('a', 'task-1'), tab('b', null)]
+    expect(replaceDraftTabWithTask(tabs, 'a', next)).toBeNull()
+    expect(replaceDraftTabWithTask(tabs, 'missing', next)).toBeNull()
+    expect(replaceDraftTabWithTask(tabs, null, next)).toBeNull()
+    expect(replaceDraftTabWithTask(tabs, 'b', { ...next, taskId: '' })).toBeNull()
+  })
+})
+
+describe('neighborTabAfterRemoval', () => {
+  test('a single removal behaves like neighborTabAfterClose', () => {
+    const tabs = [tab('a', 't1'), tab('b', 't2'), tab('c', 't3')]
+    expect(neighborTabAfterRemoval(tabs, 'b', new Set(['b']))?.id).toBe('c')
+    expect(neighborTabAfterRemoval(tabs, 'c', new Set(['c']))?.id).toBe('b')
+    expect(neighborTabAfterRemoval(tabs, 'a', new Set(['a']))?.id).toBe('b')
+  })
+
+  test('skips every removed tab when a project had several open tabs', () => {
+    const tabs = [tab('a1', 't1'), tab('a2', 't2'), tab('b1', 't3')]
+    expect(
+      neighborTabAfterRemoval(tabs, 'a1', new Set(['a1', 'a2']))?.id
+    ).toBe('b1')
+  })
+
+  test('falls back leftwards when the right side is removed too', () => {
+    const tabs = [tab('b1', 't1'), tab('a1', 't2'), tab('a2', 't3')]
+    expect(
+      neighborTabAfterRemoval(tabs, 'a2', new Set(['a1', 'a2']))?.id
+    ).toBe('b1')
+  })
+
+  test('falls back to the first survivor for a missing / null active id', () => {
+    const tabs = [tab('a1', 't1'), tab('b1', 't2')]
+    expect(neighborTabAfterRemoval(tabs, 'missing', new Set(['a1']))?.id).toBe('b1')
+    expect(neighborTabAfterRemoval(tabs, null, new Set(['a1']))?.id).toBe('b1')
+  })
+
+  test('returns null when every tab is removed', () => {
+    const tabs = [tab('a1', 't1'), tab('a2', 't2')]
+    expect(neighborTabAfterRemoval(tabs, 'a1', new Set(['a1', 'a2']))).toBeNull()
+    expect(neighborTabAfterRemoval([], null, new Set())).toBeNull()
   })
 })
 
