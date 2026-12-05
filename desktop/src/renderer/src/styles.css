@@ -760,13 +760,9 @@ textarea {
 }
 
 .sidebar-bottom {
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
-}
-
-.sidebar-settings-btn {
-  padding: 6px 10px;
 }
 
 /* search */
@@ -10471,20 +10467,20 @@ select option {
 }
 
 .is-webview .sidebar-bottom {
-  padding: 4px 8px;
+  padding: 6px 8px;
 }
 
 .is-webview .nav-item.sidebar-settings-btn {
   position: relative;
-  height: 36px;
-  min-height: 36px;
-  padding: 6px 10px;
+  height: 40px;
+  min-height: 40px;
+  padding: 8px 10px;
 }
 
 .is-webview .nav-item.sidebar-settings-btn::after {
   content: '';
   position: absolute;
-  inset: -4px -8px;
+  inset: -6px -8px;
 }
 
 .is-webview .token-ring-wrap.is-touchable {
