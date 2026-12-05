@@ -1,178 +1,249 @@
 #!/usr/bin/env python
-"""Generate the Android launcher + notification icons from the desktop icon.
+"""Generate Android adaptive, legacy, and notification icons from desktop/resources/icon.png.
 
-Reuses the desktop AnyBuff icon (desktop/resources/icon-256.png) as the single
-source of truth (user decision 2026-09-03: APP icon 沿用桌面版).
+Uses the 2048x2048 Windows desktop icon (`desktop/resources/icon.png`) as the
+single source of truth (user decision 2026-09-03, re-aligned 2026-12-05).
+
+The Windows icon is a squircle badge featuring a vibrant diagonal dual-glow
+mesh gradient (electric cyan blooms ~#03FCFF upper-right and ~#01FFFF lower-left
+against deep royal blue ~#0125FD top-left and ~#000AFC bottom-right) and a
+crisp white `>_*` glyph centered optically within the badge.
 
 Outputs (into app/src/main/res):
-  drawable/ic_launcher_background.png   — radial blue gradient (desktop orb),
-                                           fills the whole adaptive layer
-  drawable/ic_launcher_foreground.png   — white logo on transparent, 108dp grid
-  drawable/ic_launcher_monochrome.png  — logo-only silhouette for themed icons
-  drawable/ic_notification.png         — white glyph on transparent (API 24+)
-  mipmap-*/ic_launcher.png              — legacy raster launchers (26→xxxhdpi)
-  values/colors.xml                    — ic_launcher_background fallback color
-
-The desktop icon is a radial blue-gradient orb (bright upper-left ~#1CAAFD
-falling to deep saturated blue ~#002DFD at the rim) with a white "AnyBuff"
-wordmark logo. The gradient was LOST in the first Android cut (flat #0170FC
-background) — this version regenerates it as a full-layer radial so any
-launcher mask shows the same bright-center / deep-rim look as the desktop orb.
-
-Logo scale: the desktop logo is ~157px wide in a 256px canvas (~61%), and the
-launcher's visible mask circle is 72/108 of the layer. We size the logo to
-~40% of the layer so it reads at ~60% of the visible circle diameter — close
-to the desktop's own logo-to-badge ratio and clearly smaller than the first
-cut's 52% (user feedback 2026-09-04: 白色圖形縮小一點、忠於桌面板).
+  drawable-nodpi/ic_launcher_background.png  -- 432x432 opaque mesh gradient
+                                                (72dp inner viewport matches
+                                                desktop 1:1; 18dp bleed & glyph
+                                                cutouts solved via multi-scale
+                                                Laplace harmonic inpaint)
+  drawable-nodpi/ic_launcher_foreground.png  -- 432x432 RGBA white `>_*` glyph
+                                                supersampled 7.1x inside the
+                                                inner 72dp viewport (strictly
+                                                within 66dp safe zone)
+  drawable-nodpi/ic_launcher_monochrome.png  -- 432x432 RGBA silhouette for
+                                                Android 13+ themed icons
+  drawable-*/ic_notification.png             -- aspect-preserved white `>_*`
+                                                glyph (24..96px, 84% span)
+  mipmap-*/ic_launcher.png                   -- legacy 48..192px rasters directly
+                                                downsampled from clean RGBA source
+  values/colors.xml                          -- ic_launcher_background (#0125FD)
 """
 
 from __future__ import annotations
 
 import os
-import math
 import re
 
-from PIL import Image, ImageDraw, ImageFilter
+import numpy as np
+from PIL import Image, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "..", "app", "src", "main", "res")
-SOURCE = os.path.join(HERE, "..", "..", "desktop", "resources", "icon-256.png")
+SOURCE = os.path.join(HERE, "..", "..", "desktop", "resources", "icon.png")
 
-# Gradient stops sampled from the desktop orb (icon-256.png):
-#   center-ish (upper-left): ~(28, 170, 253)   bright cyan-blue
-#   far rim (bottom-right):  ~(0, 45, 253)     deep saturated blue
-# B stays ~250-253 across the orb; the falloff lives in R/G.
-BRIGHT = (28, 170, 253)
-DEEP = (0, 45, 253)
-
-# Logo width as a fraction of the adaptive layer (see module docstring).
-LOGO_FRAC = 0.40
-
-# ── The desktop logo, isolated ─────────────────────────────────────────────
-# The wordmark is pure white on the blue orb. Alpha comes from the source's
-# own alpha channel (corners are fully transparent).
-
-src = Image.open(SOURCE).convert("RGBA")
-S = src.size[0]
-
-# 1. Isolate the white logo: white pixels keep their alpha, everything else
-#    becomes fully transparent.
-logo = Image.new("RGBA", src.size, (0, 0, 0, 0))
-spx, lpx = src.load(), logo.load()
-for y in range(src.size[1]):
-    for x in range(src.size[0]):
-        r, g, b, a = spx[x, y]
-        if r > 200 and g > 200 and b > 200:
-            lpx[x, y] = (255, 255, 255, a)
-logo = logo.crop(logo.getbbox() or (0, 0, S, S))
-lw, lh = logo.size
-print(f"source logo bbox: {logo.getbbox()} size {lw}x{lh} ({lw / S:.3f} x {lh / S:.3f} of canvas)")
+FG_SIZE = 432   # 108dp @ xxxhdpi (4x)
+VIEW_SIZE = 288  # 72dp visible adaptive viewport
+PAD = (FG_SIZE - VIEW_SIZE) // 2  # 72px (18dp) bleed per side
+DEEP = (1, 37, 253)  # #0125FD royal blue fallback
 
 
-# ── Radial gradient background (desktop orb, recreated) ─────────────────────
-def make_background(size: int) -> Image.Image:
-    """Full-layer radial gradient: bright center offset toward upper-left,
-    deep saturated blue at the far rim — matching the desktop orb."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    px = img.load()
-    # Bright spot sits slightly above-left of center, like the desktop light.
-    cx, cy = size * 0.46, size * 0.44
-    # Farthest corner from the bright spot sets the deep stop.
-    dmax = max(math.hypot(x - cx, y - cy)
-               for x, y in ((0, 0), (size, 0), (0, size), (size, size)))
-    for y in range(size):
-        for x in range(size):
-            t = min(1.0, math.hypot(x - cx, y - cy) / dmax)
-            # slight ease keeps the center bright longer, then falls to rim
-            t = t ** 1.15
-            r = int(BRIGHT[0] + (DEEP[0] - BRIGHT[0]) * t)
-            g = int(BRIGHT[1] + (DEEP[1] - BRIGHT[1]) * t)
-            b = int(BRIGHT[2] + (DEEP[2] - BRIGHT[2]) * t)
-            px[x, y] = (r, g, b, 255)
-    # Smooth the per-pixel steps into a band-free gradient.
-    return img.filter(ImageFilter.GaussianBlur(1.2))
+def solve_harmonic(canvas: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Solve discrete Laplace equation (nabla^2 u = 0) with Neumann outer edges
+    using a coarse-to-fine multi-scale red-black SOR pyramid."""
+    levels: list[tuple[np.ndarray, np.ndarray]] = [(canvas, known)]
+    cur_img, cur_m = canvas, known
+    while cur_img.shape[0] > 27:
+        nh, nw = cur_img.shape[0] // 2, cur_img.shape[1] // 2
+        m_f = cur_m.astype(np.float32)
+        m2 = m_f.reshape(nh, 2, nw, 2).sum(axis=(1, 3))
+        i2 = (cur_img * m_f[:, :, None]).reshape(nh, 2, nw, 2, 3).sum(axis=(1, 3))
+        next_m = m2 > 0
+        next_i = np.where(next_m[:, :, None], i2 / np.maximum(m2[:, :, None], 1.0), 0.0)
+        levels.append((next_i, next_m))
+        cur_img, cur_m = next_i, next_m
+
+    u, m = levels[-1]
+    u = u.copy()
+    u[~m] = u[m].mean(axis=0)
+
+    # Index 0 = finest (432x432), last index = coarsest (27x27).
+    iters_by_lvl = [30, 50, 80, 120, 200]
+    omega = 1.65
+    for lvl in range(len(levels) - 1, -1, -1):
+        target, m = levels[lvl]
+        if lvl < len(levels) - 1:
+            h, w = target.shape[:2]
+            up = np.zeros((h, w, 3), dtype=np.float32)
+            for c in range(3):
+                up[:, :, c] = np.array(
+                    Image.fromarray(u[:, :, c], mode="F").resize((w, h), Image.BILINEAR)
+                )
+            u = np.where(m[:, :, None], target, up)
+
+        h, w = u.shape[:2]
+        yy, xx = np.indices((h, w))
+        red = ((yy + xx) % 2 == 0) & (~m)
+        black = ((yy + xx) % 2 == 1) & (~m)
+        iters = iters_by_lvl[lvl] if lvl < len(iters_by_lvl) else 200
+        for _ in range(iters):
+            for color_mask in (red, black):
+                p = np.pad(u, ((1, 1), (1, 1), (0, 0)), mode="edge")
+                avg = 0.25 * (p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:])
+                u[color_mask] = (1.0 - omega) * u[color_mask] + omega * avg[color_mask]
+
+    return np.clip(u, 0.0, 255.0)
 
 
-# ── Logo placement on a layer ──────────────────────────────────────────────
-def place_logo(canvas: Image.Image, art: Image.Image, frac: float) -> None:
-    """Scale + center [art] (white logo) so its width is [frac] of [canvas]."""
-    cw, ch = canvas.size
-    scale = (cw * frac) / art.size[0]
-    w, h = max(1, int(art.size[0] * scale)), max(1, int(art.size[1] * scale))
-    mark = art.resize((w, h), Image.LANCZOS)
-    # Soothe threshold-induced jaggies (source is 256px; layers go to 432px).
-    mark = mark.filter(ImageFilter.GaussianBlur(0.6))
-    mark.putalpha(mark.getchannel("A").point(lambda v: 0 if v < 12 else v))
-    canvas.alpha_composite(mark, ((cw - w) // 2, (ch - h) // 2))
+def main() -> None:
+    # Load desktop/resources/icon.png (2048x2048). Note that it uses a PNG tRNS
+    # color-key (206, 237, 220) for transparent corners; always mask by alpha > 128.
+    src = Image.open(SOURCE).convert("RGBA")
+    a = np.array(src, dtype=np.float32)
+    alpha_src = a[:, :, 3] > 128
 
-
-# ── Silhouette (monochrome + notification glyph) ───────────────────────────
-def silhouette() -> Image.Image:
-    sil = Image.new("RGBA", logo.size, (255, 255, 255, 0))
-    sil.putalpha(logo.getchannel("A"))
-    return sil
-
-
-FG_SIZE = 432  # 108dp @ xxxhdpi (4x)
-
-# Foreground: white logo only (the background layer carries the gradient).
-fg = Image.new("RGBA", (FG_SIZE, FG_SIZE), (0, 0, 0, 0))
-place_logo(fg, logo, LOGO_FRAC)
-os.makedirs(os.path.join(RES, "drawable"), exist_ok=True)
-fg.save(os.path.join(RES, "drawable", "ic_launcher_foreground.png"))
-print(f"foreground → drawable/ic_launcher_foreground.png ({FG_SIZE}px, logo {LOGO_FRAC:.0%})")
-
-# Monochrome: same logo as a single-color silhouette (themed icons, 13+).
-mono = Image.new("RGBA", (FG_SIZE, FG_SIZE), (0, 0, 0, 0))
-place_logo(mono, silhouette(), LOGO_FRAC)
-mono.save(os.path.join(RES, "drawable", "ic_launcher_monochrome.png"))
-print(f"monochrome → drawable/ic_launcher_monochrome.png ({FG_SIZE}px)")
-
-# Adaptive background: the radial gradient layer.
-bg = make_background(FG_SIZE)
-bg.save(os.path.join(RES, "drawable", "ic_launcher_background.png"))
-print(f"background (radial gradient) → drawable/ic_launcher_background.png ({FG_SIZE}px)")
-
-# colors.xml fallback: keep ic_launcher_background defined for pre-26 / any
-# non-adaptive use, at the deep rim color (matches the gradient's far edge).
-deep_hex = "#{:02X}{:02X}{:02X}".format(*DEEP)
-colors_xml = os.path.join(RES, "values", "colors.xml")
-with open(colors_xml, encoding="utf-8") as f:
-    colors = f.read()
-new_colors = re.sub(
-    r'<color name="ic_launcher_background">[^<]*</color>',
-    f'<color name="ic_launcher_background">{deep_hex}</color>',
-    colors,
-)
-if "ic_launcher_background" not in new_colors:
-    new_colors = new_colors.replace(
-        "</resources>",
-        f'    <color name="ic_launcher_background">{deep_hex}</color>\n</resources>',
+    # ── 1. Adaptive background (432x432 in drawable-nodpi/) ─────────────────
+    alpha_eroded = (
+        np.array(
+            Image.fromarray((alpha_src.astype(np.uint8) * 255)).filter(
+                ImageFilter.MinFilter(13)
+            )
+        )
+        > 128
     )
-if new_colors != colors:
-    with open(colors_xml, "w", encoding="utf-8") as f:
-        f.write(new_colors)
-    print(f"ic_launcher_background color → {deep_hex}")
-else:
-    print(f"ic_launcher_background color already {deep_hex}")
-
-# ── Notification small icon: white glyph on transparent (API 24+) ──────────
-notif_sizes = {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}
-sil = silhouette()
-for density, size in notif_sizes.items():
-    os.makedirs(os.path.join(RES, f"drawable-{density}"), exist_ok=True)
-    sil.resize((size, size), Image.LANCZOS).save(
-        os.path.join(RES, f"drawable-{density}", "ic_notification.png")
+    logo_dilated = (
+        np.array(
+            Image.fromarray(((a[:, :, 0] > 14) & alpha_src).astype(np.uint8) * 255).filter(
+                ImageFilter.MaxFilter(33)
+            )
+        )
+        > 128
     )
-print("notification glyph → drawable-*/ic_notification.png")
+    known_2048 = (alpha_eroded & (~logo_dilated)).astype(np.float32)
 
-# ── Legacy launcher PNGs (pre-26 devices): gradient bg + white logo ────────
-legacy_sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
-for density, size in legacy_sizes.items():
-    os.makedirs(os.path.join(RES, f"mipmap-{density}"), exist_ok=True)
-    out = make_background(size)
-    place_logo(out, logo, LOGO_FRAC)
-    out.save(os.path.join(RES, f"mipmap-{density}", "ic_launcher.png"))
-print("legacy launcher rasters (gradient bg) → mipmap-*/ic_launcher.png")
+    w288 = np.array(
+        Image.fromarray(known_2048, mode="F").resize((VIEW_SIZE, VIEW_SIZE), Image.BOX)
+    )
+    rgb288 = np.zeros((VIEW_SIZE, VIEW_SIZE, 3), dtype=np.float32)
+    for c in range(3):
+        ch_sum = np.array(
+            Image.fromarray(a[:, :, c] * known_2048, mode="F").resize(
+                (VIEW_SIZE, VIEW_SIZE), Image.BOX
+            )
+        )
+        rgb288[:, :, c] = np.where(w288 > 0.99, ch_sum / np.maximum(w288, 1e-6), 0.0)
+    known288 = w288 > 0.99
 
-print("done.")
+    canvas = np.zeros((FG_SIZE, FG_SIZE, 3), dtype=np.float32)
+    known = np.zeros((FG_SIZE, FG_SIZE), dtype=bool)
+    canvas[PAD : PAD + VIEW_SIZE, PAD : PAD + VIEW_SIZE] = rgb288
+    known[PAD : PAD + VIEW_SIZE, PAD : PAD + VIEW_SIZE] = known288
+
+    bg_arr = solve_harmonic(canvas, known).round().astype(np.uint8)
+    bg_img = Image.fromarray(bg_arr, mode="RGB")
+
+    nodpi_dir = os.path.join(RES, "drawable-nodpi")
+    os.makedirs(nodpi_dir, exist_ok=True)
+    bg_path = os.path.join(nodpi_dir, "ic_launcher_background.png")
+    bg_img.save(bg_path)
+    print(f"background -> drawable-nodpi/ic_launcher_background.png ({FG_SIZE}x{FG_SIZE})")
+
+    # ── 2. Adaptive foreground & monochrome (432x432 in drawable-nodpi/) ────
+    logo_alpha_2048 = np.clip((a[:, :, 0] - 64.0) / (235.0 - 64.0), 0.0, 1.0) * alpha_src
+    logo_alpha_u8_2048 = (logo_alpha_2048 * 255.0).round().astype(np.uint8)
+    logo_alpha_288 = np.array(
+        Image.fromarray(logo_alpha_u8_2048, mode="L").resize(
+            (VIEW_SIZE, VIEW_SIZE), Image.LANCZOS
+        )
+    )
+
+    fg_arr = np.zeros((FG_SIZE, FG_SIZE, 4), dtype=np.uint8)
+    fg_arr[PAD : PAD + VIEW_SIZE, PAD : PAD + VIEW_SIZE, :3] = 255
+    fg_arr[PAD : PAD + VIEW_SIZE, PAD : PAD + VIEW_SIZE, 3] = logo_alpha_288
+    fg_img = Image.fromarray(fg_arr, mode="RGBA")
+
+    fg_path = os.path.join(nodpi_dir, "ic_launcher_foreground.png")
+    mono_path = os.path.join(nodpi_dir, "ic_launcher_monochrome.png")
+    fg_img.save(fg_path)
+    fg_img.save(mono_path)
+    print(f"foreground -> drawable-nodpi/ic_launcher_foreground.png ({FG_SIZE}x{FG_SIZE})")
+    print(f"monochrome -> drawable-nodpi/ic_launcher_monochrome.png ({FG_SIZE}x{FG_SIZE})")
+
+    # ── 3. Clean up legacy unqualified drawable/ic_launcher_*.png ───────────
+    legacy_drawable_dir = os.path.join(RES, "drawable")
+    for fname in (
+        "ic_launcher_background.png",
+        "ic_launcher_foreground.png",
+        "ic_launcher_monochrome.png",
+    ):
+        old_path = os.path.join(legacy_drawable_dir, fname)
+        if os.path.exists(old_path):
+            os.remove(old_path)
+            print(f"removed legacy {old_path}")
+    if os.path.isdir(legacy_drawable_dir) and not os.listdir(legacy_drawable_dir):
+        os.rmdir(legacy_drawable_dir)
+        print("removed empty drawable/ directory")
+
+    # ── 4. colors.xml fallback color ────────────────────────────────────────
+    deep_hex = "#{:02X}{:02X}{:02X}".format(*DEEP)
+    colors_xml = os.path.join(RES, "values", "colors.xml")
+    with open(colors_xml, encoding="utf-8") as f:
+        colors = f.read()
+    new_colors = re.sub(
+        r'<color name="ic_launcher_background">[^<]*</color>',
+        f'<color name="ic_launcher_background">{deep_hex}</color>',
+        colors,
+    )
+    if "ic_launcher_background" not in new_colors:
+        new_colors = new_colors.replace(
+            "</resources>",
+            f'    <color name="ic_launcher_background">{deep_hex}</color>\n</resources>',
+        )
+    if new_colors != colors:
+        with open(colors_xml, "w", encoding="utf-8") as f:
+            f.write(new_colors)
+        print(f"ic_launcher_background color -> {deep_hex}")
+    else:
+        print(f"ic_launcher_background color already {deep_hex}")
+
+    # ── 5. Notification small icon (aspect-preserved white glyph) ───────────
+    logo_alpha_img = Image.fromarray(logo_alpha_u8_2048, mode="L")
+    bbox = logo_alpha_img.getbbox()
+    if bbox is None:
+        raise RuntimeError("Failed to locate white logo bounding box in source icon.")
+    cropped_alpha = logo_alpha_img.crop(bbox)
+    cw, ch = cropped_alpha.size
+
+    notif_sizes = {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}
+    for density, size in notif_sizes.items():
+        out_dir = os.path.join(RES, f"drawable-{density}")
+        os.makedirs(out_dir, exist_ok=True)
+        target_max = max(1, round(size * 0.84))
+        scale = target_max / max(cw, ch)
+        nw = max(1, round(cw * scale))
+        nh = max(1, round(ch * scale))
+        resized_alpha = cropped_alpha.resize((nw, nh), Image.LANCZOS)
+
+        glyph = Image.new("RGBA", (nw, nh), (255, 255, 255, 0))
+        glyph.putalpha(resized_alpha)
+        canvas_notif = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+        canvas_notif.alpha_composite(glyph, ((size - nw) // 2, (size - nh) // 2))
+        canvas_notif.save(os.path.join(out_dir, "ic_notification.png"))
+    print("notification glyph -> drawable-*/ic_notification.png")
+
+    # ── 6. Legacy launcher PNGs (pre-26): clean RGBA downsample ─────────────
+    src_clean = a.copy()
+    src_clean[src_clean[:, :, 3] == 0, :3] = 0.0
+    src_clean_img = Image.fromarray(src_clean.round().astype(np.uint8), mode="RGBA")
+
+    legacy_sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+    for density, size in legacy_sizes.items():
+        out_dir = os.path.join(RES, f"mipmap-{density}")
+        os.makedirs(out_dir, exist_ok=True)
+        src_clean_img.resize((size, size), Image.LANCZOS).save(
+            os.path.join(out_dir, "ic_launcher.png")
+        )
+    print("legacy launcher rasters -> mipmap-*/ic_launcher.png")
+    print("done.")
+
+
+if __name__ == "__main__":
+    main()
