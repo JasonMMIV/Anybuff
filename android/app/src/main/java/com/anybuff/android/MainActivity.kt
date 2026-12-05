@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -145,8 +146,46 @@ class MainActivity : ComponentActivity() {
                 request: WebResourceRequest,
             ): android.webkit.WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
+            /**
+             * External links (chat markdown, web-search results, docs links) must
+             * never load INSIDE this WebView. The app is a single-document SPA,
+             * so a same-view navigation replaces the whole UI; the hardware-back
+             * probe in handleBackPress then runs against a foreign page with no
+             * __ANYBUFF_BACK__ handler and falls through to finish() — the
+             * "link opens in-app and back exits the app" bug.
+             *
+             * Parity with the desktop shell's setWindowOpenHandler
+             * (desktop/src/main/index.ts): http(s) goes to the system browser;
+             * everything else is refused, mirroring NativeBridge.openExternal's
+             * policy (model output must never reach file:/intent:/content:
+             * handlers). Multiple-window support stays off, so target="_blank"
+             * and window.open() arrive here as ordinary top-level navigations.
+             */
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                if (!request.isForMainFrame) return false
+                val url = request.url
+                val scheme = url.scheme?.lowercase()
+                // The app's own asset origin (same-document links, reloads):
+                // let the WebView handle it.
+                if (scheme == "https" && url.host == APPASSETS_HOST) return false
+                if (scheme == "http" || scheme == "https") {
+                    openInBrowser(url)
+                } else {
+                    Log.w(TAG, "blocked in-WebView navigation to non-http(s) url: $url")
+                }
+                return true
+            }
+
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                if (url?.startsWith(APPASSETS_ORIGIN) == true) pageReady.set(false)
+                // Any new main-frame document means the app page is no longer
+                // mounted. In particular, a foreign page must never inherit the
+                // stale ready flag (pushSystemTheme / pushStorageGate would
+                // evaluate JS into it); navigation is intercepted above, this
+                // keeps the invariant if one ever slips through.
+                pageReady.set(false)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
@@ -354,6 +393,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Hand an http(s) URL to the system browser (default browser, or the
+     * chooser when several are installed). Called from the WebView's
+     * shouldOverrideUrlLoading on the UI thread; no custom tab dependency.
+     */
+    private fun openInBrowser(url: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, url))
+        } catch (e: Exception) {
+            // No browser installed / URL not resolvable — never crash a chat.
+            Log.w(TAG, "no browser handler for $url", e)
+        }
+    }
+
     private fun startEngineService() {
         val intent = Intent(this, EngineService::class.java)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -511,6 +564,18 @@ class MainActivity : ComponentActivity() {
     private fun handleBackPress() {
         if (backProbePending) return
         if (isFinishing || isDestroyed) return
+        // Belt-and-braces for "foreign page in the bridge WebView":
+        // shouldOverrideUrlLoading now keeps external navigations out, but if
+        // one slips through anyway (OEM WebView quirk, redirect chain, a
+        // window.open path), back must walk the WebView history to the app —
+        // never finish() the activity while the user is looking at a web page.
+        val currentUrl = webView.url
+        if (!onErrorPage && currentUrl != null &&
+            !currentUrl.startsWith(APPASSETS_ORIGIN) && webView.canGoBack()
+        ) {
+            webView.goBack()
+            return
+        }
         if (!pageReady.get()) {
             // Boot splash / boot-error page: no renderer to probe (the
             // back-gesture keyboard dismissal still applies for free) — exit.
@@ -539,7 +604,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        const val APPASSETS_ORIGIN = "https://appassets.androidplatform.net"
+        const val APPASSETS_HOST = "appassets.androidplatform.net"
+        const val APPASSETS_ORIGIN = "https://$APPASSETS_HOST"
+        const val TAG = "AnyBuffMain"
         const val MAX_RENDERER_RECREATES = 3
         const val CRASH_GUARD_WINDOW_MS = 30_000L
 
