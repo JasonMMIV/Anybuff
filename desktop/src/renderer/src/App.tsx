@@ -1258,8 +1258,6 @@ export default function App() {
       setCwd('~/demo-project')
       setLastProjectPath('~/demo-project')
       lastProjectPathRef.current = '~/demo-project'
-      setProjectName('demo-project')
-      setBranch('main')
       setHasProvider(true)
       setSettings(PREVIEW_SETTINGS)
       setProjects([
@@ -1352,6 +1350,8 @@ export default function App() {
       return
     }
     if (isPreview) {
+      setProjectName('demo-project')
+      setBranch('main')
       setFileCandidates(['src/calculator.js', 'src/index.js', 'README.md', 'package.json'])
       return
     }
@@ -3343,8 +3343,23 @@ export default function App() {
     setFileMenu(null)
     setProjectMenuOpen(false)
     setNotice(null)
+    // Land with the sidebar open: the home's only exits (New Task, project
+    // history) live there, so the user should not have to reopen it by hand.
+    // That includes a narrow window, where the drawer pushes (does not overlay)
+    // the welcome and its close button is one click away. Closes the right
+    // drawer like toggleLeft; Android keeps its implicit single-tab layout
+    // untouched.
+    if (!isAndroidShell) {
+      setLeftOpen(true)
+      if (
+        typeof window.matchMedia !== 'undefined' &&
+        window.matchMedia('(max-width: 640px)').matches
+      ) {
+        setRightOpen(false)
+      }
+    }
     newTask()
-  }, [discardTabDraft, newTask])
+  }, [discardTabDraft, isAndroidShell, newTask])
 
   // Clicking Revert opens an in-app confirmation instead of blocking window.confirm.
   const requestRevert = useCallback(() => {
@@ -4116,7 +4131,16 @@ export default function App() {
       // `cwd` and a caller may immediately reopen the same project in the same
       // tick — a stale closure `cwd` would wrongly refuse that open.
       if (path === cwdRef.current) return
-      if (isPreview) return
+      if (isPreview) {
+        // Browser demo: no host to persist to or query — move the demo view
+        // only, so picking a project from the topbar menu still switches the
+        // app instead of stranding a new tab on the welcome screen.
+        cwdRef.current = path
+        setCwd(path)
+        setLastProjectPath(path)
+        lastProjectPathRef.current = path
+        return
+      }
       // A task re-attach owns the sequence token itself; a standalone project
       // switch invalidates any snapshot that is still in flight.
       if (!opts?.keepViewRequest) viewLoadSeqRef.current += 1
@@ -4346,11 +4370,16 @@ export default function App() {
     ]
   )
 
-  /** Project picker / sidebar project click: reuse that project's draft tab or add one. */
+  /**
+   * Topbar project picker fallback when the current tab is a task tab: reuse
+   * that project's draft tab or add one. The sidebar deliberately never routes
+   * here — a project row click is a pure expand/collapse toggle, and tabs open
+   * only from its New Task (+) button or a conversation row.
+   */
   const openProjectInNewTab = useCallback(
     async (path: string) => {
-      // The current project is already on screen; its sidebar row only expands
-      // the task list (Sidebar enforces that), so never duplicate the view.
+      // The picker already skips the current project; guard here as well so a
+      // programmatic call can never duplicate the visible view.
       if (path === cwdRef.current) return
       const existingDraft = findDraftTab(workspaceTabsRef.current, path)
       if (existingDraft) {
@@ -5123,6 +5152,13 @@ export default function App() {
   const currentStage = deriveStage(events, viewRunning)
   // Runs live in the main process now — navigating is always safe.
   const canSwitchProject = chatItems.length === 0 && !historyTask
+  /**
+   * Zero-tab home with projects: the topbar project field doubles as the
+   * "open a project" guidance — its label reads as an affordance instead of
+   * the brand wordmark. First run (no projects) keeps the central "Select a
+   * Project Folder" CTA plus the topbar "Select Folder" button instead.
+   */
+  const showProjectPickerPlaceholder = !cwd && projects.length > 0 && canSwitchProject
 
   const models = settings.providers
 
@@ -5498,7 +5534,6 @@ export default function App() {
               projects={projects}
               runningTaskIds={runningTaskIds}
               onNewProject={() => void selectFolder()}
-              onOpenProject={(p) => void switchProjectInCurrentTab(p)}
               onOpenTask={(p, t) => void openTaskInTab(p, t)}
               onRenameTask={onRenameTask}
               onExportTask={onExportTask}
@@ -5548,12 +5583,28 @@ export default function App() {
                   </button>
                   <div className="project-select" ref={projectMenuRef}>
                     <button
-                      className={`project-name-btn${canSwitchProject ? '' : ' locked'}`}
+                      className={`project-name-btn${
+                        showProjectPickerPlaceholder ? ' placeholder' : ''
+                      }${canSwitchProject ? '' : ' locked'}`}
                       onClick={canSwitchProject ? () => setProjectMenuOpen((v) => !v) : undefined}
-                      title={canSwitchProject ? 'Choose project' : 'Project is locked while a conversation is active'}
+                      title={
+                        canSwitchProject
+                          ? showProjectPickerPlaceholder
+                            ? 'Choose a project to continue'
+                            : 'Choose project'
+                          : 'Project is locked while a conversation is active'
+                      }
                     >
-                      {projectName ? <FolderIcon size={13} /> : <AppIcon size={14} />}
-                      <span className="project-name">{projectName || 'Anybuff'}</span>
+                      {projectName || showProjectPickerPlaceholder ? (
+                        <FolderIcon size={13} />
+                      ) : (
+                        <AppIcon size={14} />
+                      )}
+                      <span
+                        className={`project-name${showProjectPickerPlaceholder ? ' placeholder' : ''}`}
+                      >
+                        {projectName || (showProjectPickerPlaceholder ? 'Select a Project' : 'AnyBuff')}
+                      </span>
                       {canSwitchProject && <ChevronDownIcon size={12} />}
                     </button>
                     {projectMenuOpen && canSwitchProject && (
@@ -5599,8 +5650,9 @@ export default function App() {
                   )}
                 </div>
                 <div className="topbar-right">
-                  {/* Only with no projects at all: with projects present the
-                      zero-tab home opens them from the sidebar / `+`. */}
+                  {/* First-run affordance only: once projects exist the
+                      zero-tab home owns the single central "Select a Project
+                      Folder" button instead of duplicating it up here. */}
                   {!cwd && projects.length === 0 && (
                     <button className="btn primary topbar-select-folder-btn" onClick={() => void selectFolder()} title="Select Folder">
                       <FolderIcon size={14} /> <span className="topbar-btn-text">Select Folder</span>
@@ -5645,15 +5697,16 @@ export default function App() {
 
               {!cwd ? (
                 <>
-                  {/* Minimal zero-tab home: the logo/wordmark only. Project and
-                      history entry points already live in the sidebar — no
-                      duplicate CTA here once a project exists. */}
+                  {/* Zero-tab home. First run (no projects): the central
+                      "Select a Project Folder" CTA. With projects: the
+                      topbar project field reads "Select a Project" and the
+                      auto-opened sidebar carries the entry points. */}
                   <div className="welcome">
                     <div className="welcome-logo">
                       <AppIcon size={72} />
                     </div>
-                    <h1>Anybuff</h1>
-                    <p className="welcome-sub">Use any model with a team of specialized sub-agents.</p>
+                    <h1>AnyBuff</h1>
+                    <p className="welcome-sub">Build with any model, powered by a team of specialized agents.</p>
                     {projects.length === 0 && (
                       <button className="btn primary big" onClick={() => void selectFolder()}>
                         <FolderIcon size={16} /> Select a Project Folder

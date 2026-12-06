@@ -3980,9 +3980,9 @@ export default function SettingsModal({
               <div className="settings-section-card about-card">
                 <div className="about-hero">
                   <AppIcon size={64} className="about-logo" />
-                  <div className="about-name">Anybuff</div>
+                  <div className="about-name">AnyBuff</div>
                   {appVersion && <span className="about-version-badge">v{appVersion}</span>}
-                  <p className="hint">Use any model with a team of specialized sub-agents.</p>
+                  <p className="hint">Build with any model, powered by a team of specialized agents.</p>
                 </div>
 
                 <div className="about-row">
@@ -3992,7 +3992,7 @@ export default function SettingsModal({
                     href={GITHUB_URL}
                     target="_blank"
                     rel="noreferrer"
-                    title="Open the Anybuff repository on GitHub"
+                    title="Open the AnyBuff repository on GitHub"
                   >
                     <GitHubIcon size={13} />
                     <span>JasonMMIV/Anybuff</span>

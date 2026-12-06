@@ -1340,6 +1340,20 @@ textarea {
   color: var(--text-1);
 }
 
+/* Zero-tab home guidance: the "Select a Project" affordance reads as a
+   primary CTA chip — the active theme's accent (blue by default) with white
+   text — instead of blending into the topbar like a project label. */
+.project-name-btn.placeholder {
+  margin-left: 0;
+  padding: 4px 10px;
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+.project-name-btn.placeholder:hover:not(.locked) {
+  background: var(--accent);
+}
+
 .project-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -9472,6 +9486,14 @@ select option {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Zero-tab home guidance: the "Select a Project" placeholder label must not
+     truncate like a long project name would. Safe to widen — the home has no
+     branch badge or running badge competing for topbar space, and the right
+     side collapses to icon-only buttons below 640px. */
+  .project-name.placeholder {
+    max-width: 170px;
   }
 
   .branch-badge {

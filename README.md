@@ -1,22 +1,22 @@
-# Anybuff
+# AnyBuff
 
 [English](./README.md) | [繁體中文](./README.zh-TW.md)
 
 **A bring-your-own-key (BYOK) coding agent for Windows and Android**, built on the
 [Freebuff](https://github.com/CodebuffAI/freebuff) multi-agent architecture.
 
-Anybuff runs the Freebuff agent runtime **entirely in-process** — no hosted
+AnyBuff runs the Freebuff agent runtime **entirely in-process** — no hosted
 backend, no ads, no credits. You connect your own OpenAI-compatible or
 Anthropic-compatible endpoints — cloud APIs (OpenAI, Anthropic, Mistral,
 DeepSeek, GLM, OpenRouter …) or fully local ones (Ollama, LM Studio, vLLM) —
 and pay your providers directly.
 
 ```
-┌──────────────── Anybuff Desktop (Electron + React 19) ─────────────────┐
+┌──────────────── AnyBuff Desktop (Electron + React 19) ─────────────────┐
 │       chat · diff · settings · thin main shell (window, updater)       │
 └────────────────────────────────────┬───────────────────────────────────┘
                                      │
-┌────────────── Anybuff Android (Kotlin + WebView, arm64) ───────────────┐
+┌────────────── AnyBuff Android (Kotlin + WebView, arm64) ───────────────┐
 │    WebView renderer · Keystore vault · proot sandbox → Node 22 host    │
 └────────────────────────────────────┬───────────────────────────────────┘
                                      │  three shared tiers: renderer · host logic · engine
@@ -32,7 +32,7 @@ and pay your providers directly.
 
 ## Screenshot
 
-![Anybuff welcome screen](docs/screenshots/welcome.jpg)
+![AnyBuff welcome screen](docs/screenshots/welcome.jpg)
 
 The welcome screen: pick a project folder, connect any OpenAI-compatible or
 Anthropic-compatible provider, and start chatting.
@@ -77,7 +77,7 @@ Anthropic-compatible provider, and start chatting.
 ## Quick start
 
 1. Download **`AnyBuff-Setup-<version>.exe`** (latest published release:
-   **v1.12.0**) from the
+   **v1.13.0**) from the
    [latest release](https://github.com/JasonMMIV/Anybuff/releases/latest) and
    run it. The installer is unsigned, so SmartScreen shows "Unknown publisher"
    — click *More info → Run anyway*. After installation, updates are detected
@@ -95,7 +95,7 @@ sandbox inside the app runs Ubuntu userland + Node 22 + the exact same
 host-core bundle the desktop uses. Nothing leaves the phone except the
 requests to *your* configured providers.
 
-<img src="docs/screenshots/Mobile.jpg" width="300" alt="Anybuff running on Android">
+<img src="docs/screenshots/Mobile.jpg" width="300" alt="AnyBuff running on Android">
 
 - **Requirements** — Android 8.0+ on an arm64 device, 6 GB RAM recommended.
   The engine ships inside the APK — no first-boot downloads.
@@ -112,7 +112,7 @@ requests to *your* configured providers.
 
 ## Security
 
-The provider keys stored in Anybuff's settings are DPAPI-encrypted at rest.
+The provider keys stored in AnyBuff's settings are DPAPI-encrypted at rest.
 This does **not** extend to files inside your projects — keep unencrypted
 credentials (`.env`, `*.pem`, `*.key`, `id_rsa`, `kubeconfig`, …) out of any
 project you open.
@@ -124,7 +124,7 @@ project you open.
 | `desktop/`                           | Windows Electron app (React 19 renderer; thin main shell for window/dialog/updater/theme, business channels delegated to `packages/host-core` via `host-bridge.ts`)         |
 | `android/`                           | Android (arm64) Kotlin thin shell: WebView renderer + proot sandbox running Node 22 with the same host bundle, Keystore secret vault (ADR-21)                               |
 | `packages/host-core`                 | `@codebuff/host-core` — Electron-free host business logic (run lifecycle, `AnyBuff:*` channels/WS, settings, secret-store seam) shared by desktop and Android (ADR-21)      |
-| `sdk/`                               | `@codebuff/sdk` — in-process agent runtime with the Anybuff BYOK layer (`provider-config.ts`, `impl/model-provider.ts`, failover/retry, followups policy, env sanitization) |
+| `sdk/`                               | `@codebuff/sdk` — in-process agent runtime with the AnyBuff BYOK layer (`provider-config.ts`, `impl/model-provider.ts`, failover/retry, followups policy, env sanitization) |
 | `packages/agent-runtime`             | Upstream step engine (two registered AnyBuff divergences: ADR-22, ADR-24)                                                                                                   |
 | `packages/llm-providers`             | Vendored AI-SDK v7 openai-compatible provider + grafted interop features                                                                                                    |
 | `packages/code-map`                  | Code indexing and symbol-structure analysis                                                                                                                                 |

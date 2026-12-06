@@ -57,7 +57,6 @@ interface SidebarProps {
   /** Tasks with a live agent run — each gets its own spinner (concurrent runs). */
   runningTaskIds?: ReadonlySet<string>
   onNewProject: () => void
-  onOpenProject: (path: string) => void
   onOpenTask: (project: ProjectRecord, task: TaskRecord) => void
   onRenameTask?: (project: ProjectRecord, task: TaskRecord, newPrompt: string) => void
   /** #8 對話匯出（選單順序 Rename → Export → Delete）：把整段對話匯出成 Markdown 檔。 */
@@ -243,11 +242,11 @@ export default function Sidebar(props: SidebarProps) {
               <div
                 className="project-row"
                 onClick={() => {
-                  if (isOpen) setExpandedProject(null)
-                  else setExpandedProject(p.path)
-                  // Expanding the CURRENT project's task list must not reset
-                  // the conversation being viewed; other projects switch views.
-                  if (!isCurrent) props.onOpenProject(p.path)
+                  // Browsing the sidebar never spawns tabs: the project row is
+                  // a pure expand/collapse toggle for its conversation list.
+                  // Tabs open only from the row's New Task (+) button or from
+                  // a conversation row below it.
+                  setExpandedProject(isOpen ? null : p.path)
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault()
