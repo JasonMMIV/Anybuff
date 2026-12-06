@@ -1,8 +1,10 @@
 import { TEST_AGENT_RUNTIME_IMPL } from '@codebuff/common/testing/impl/agent-runtime'
+import { asSchema } from 'ai'
 import { describe, test, expect, mock } from 'bun:test'
 import { convertJsonSchemaToZod } from 'zod-from-json-schema'
 import { z } from 'zod/v4'
 
+import { getMCPToolData } from '../mcp'
 import {
   buildAgentToolInputSchema,
   buildAgentToolSet,
@@ -14,6 +16,8 @@ import {
   buildToolDescription,
   getToolSet,
 } from '../tools/prompts'
+import { serveInputSchema } from '../tools/serve-input-schema'
+import { cloneDeepKeepingZod } from '../util/zod-safe-clone'
 
 import type { AgentTemplate } from '../templates/types'
 
@@ -448,6 +452,164 @@ describe('Schema handling error recovery', () => {
       // Should produce valid output without throwing
       expect(description).toContain('async_tool')
       expect(description).toContain('An async tool')
+    })
+  })
+
+  describe('MCP tool schema fidelity (raw JSON Schema pass-through)', () => {
+    /** The shape chrome-devtools-mcp@1.15.0 advertises for click. */
+    const chromeClickSchema = {
+      type: 'object',
+      properties: {
+        pageId: { type: 'number' },
+        uid: { type: 'string' },
+        includeSnapshot: { type: 'boolean' },
+      },
+      required: ['pageId', 'uid'],
+      additionalProperties: false,
+    }
+
+    const mcpServerConfig = {
+      type: 'stdio' as const,
+      command: 'npx',
+      args: ['-y', 'chrome-devtools-mcp@1.15.0'],
+      env: {},
+    }
+
+    test('cloneDeepKeepingZod passes zod v4 instances through by reference', () => {
+      const schema = z.object({ pageId: z.number() })
+      const original = { inputSchema: schema, nested: { value: 1 } }
+
+      const cloned = cloneDeepKeepingZod(original)
+
+      // The schema itself survives (its non-enumerable `_zod` internals are
+      // exactly what lodash's cloneDeep used to destroy).
+      expect(cloned.inputSchema).toBe(schema)
+      expect(() =>
+        z.toJSONSchema(cloned.inputSchema, { io: 'input' }),
+      ).not.toThrow()
+      const jsonSchema = z.toJSONSchema(cloned.inputSchema, {
+        io: 'input',
+      }) as { properties?: Record<string, unknown> }
+      expect(jsonSchema.properties?.pageId).toEqual({ type: 'number' })
+      // Plain data is still deep-cloned, not shared.
+      expect(cloned.nested).toEqual({ value: 1 })
+      expect(cloned.nested).not.toBe(original.nested)
+    })
+
+    test('getMCPToolData stores raw JSON Schema and getToolSet serves it verbatim', async () => {
+      const writeTo: Record<string, any> = {}
+      await getMCPToolData({
+        toolNames: ['chrome-devtools/click'],
+        mcpServers: { 'chrome-devtools': mcpServerConfig },
+        writeTo,
+        requestMcpToolData: async () => [
+          {
+            name: 'click',
+            description: 'Clicks an element',
+            inputSchema: chromeClickSchema,
+          },
+        ],
+      })
+
+      // The MCP server's JSON Schema is stored as-is (JSON-serializable), not
+      // pre-converted into a Zod instance.
+      expect(writeTo['chrome-devtools__click'].inputSchema).toEqual(
+        chromeClickSchema,
+      )
+
+      const toolSet = await getToolSet({
+        toolNames: [],
+        windowedFileReads: false,
+        additionalToolDefinitions: async () => writeTo,
+        agentTools: {},
+        skills: {},
+      })
+
+      const served = asSchema(toolSet['chrome-devtools__click']!.inputSchema)
+      const servedJson = served.jsonSchema as {
+        properties?: Record<string, { type?: unknown }>
+        required?: string[]
+      }
+      expect(servedJson.properties?.pageId?.type).toBe('number')
+      expect(servedJson.properties?.includeSnapshot?.type).toBe('boolean')
+      expect(servedJson.required).toEqual(['pageId', 'uid'])
+      // Never degrade to an empty passthrough object.
+      expect(Object.keys(servedJson.properties ?? {})).not.toHaveLength(0)
+    })
+
+    test('the served schema rejects a string pageId (AI SDK invalid path) and accepts the number', () => {
+      // The repair in parseRawCustomToolCall only runs because the AI SDK marks
+      // a validate() failure as an invalid tool-call that still flows through.
+      const served = asSchema(serveInputSchema(chromeClickSchema) as never) as {
+        validate?: (value: unknown) => { success: boolean }
+      }
+
+      expect(served.validate).toBeFunction()
+      expect(served.validate!({ pageId: '1', uid: '1_11' }).success).toBe(false)
+      expect(served.validate!({ pageId: 1, uid: '1_11' }).success).toBe(true)
+    })
+
+    test('serveInputSchema backfills type: object without mutating the input', () => {
+      const raw = { properties: { x: { type: 'string' } } }
+
+      const served = serveInputSchema(raw)
+      const servedJson = asSchema(served as never).jsonSchema as {
+        type?: unknown
+        properties?: Record<string, unknown>
+      }
+
+      expect(servedJson.type).toBe('object')
+      expect(servedJson.properties).toEqual({ x: { type: 'string' } })
+      expect(raw).not.toHaveProperty('type')
+    })
+
+    test('a broken JSON Schema degrades that tool only', async () => {
+      const brokenSchema = {
+        type: 'object',
+        properties: {
+          a: { type: 'string', pattern: '[' },
+        },
+      }
+      const writeTo: Record<string, any> = {}
+      await getMCPToolData({
+        toolNames: [],
+        mcpServers: { broken: mcpServerConfig },
+        writeTo,
+        requestMcpToolData: async () => [
+          { name: 'bad', description: 'Broken', inputSchema: brokenSchema },
+          {
+            name: 'good',
+            description: 'Fine',
+            inputSchema: {
+              type: 'object',
+              properties: { q: { type: 'string' } },
+              required: ['q'],
+            },
+          },
+        ],
+      })
+
+      // Serving the broken schema must not throw, and must still advertise the
+      // server's original JSON Schema to the model.
+      const toolSet = await getToolSet({
+        toolNames: [],
+        windowedFileReads: false,
+        additionalToolDefinitions: async () => writeTo,
+        agentTools: {},
+        skills: {},
+      })
+      const brokenJson = asSchema(toolSet['broken__bad']!.inputSchema)
+        .jsonSchema as { properties?: Record<string, unknown> }
+      expect(brokenJson.properties?.a).toBeDefined()
+
+      // The sibling tool from the same server is untouched.
+      const goodJson = asSchema(toolSet['broken__good']!.inputSchema)
+        .jsonSchema as {
+        properties?: Record<string, { type?: unknown }>
+        required?: string[]
+      }
+      expect(goodJson.properties?.q?.type).toBe('string')
+      expect(goodJson.required).toEqual(['q'])
     })
   })
 })

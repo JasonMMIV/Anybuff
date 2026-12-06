@@ -1,5 +1,4 @@
 import { getErrorObject } from '@codebuff/common/util/error'
-import { convertJsonSchemaToZod } from 'zod-from-json-schema'
 
 import { MCP_TOOL_SEPARATOR } from './mcp-constants'
 
@@ -55,8 +54,16 @@ export async function getMCPToolData(
           })
 
           for (const { name, description, inputSchema } of mcpData) {
+            // Store the raw JSON Schema from the MCP server, NOT a pre-converted
+            // Zod instance. Tool definitions must stay JSON-serializable, and
+            // consumers serve the raw JSON Schema verbatim to the LLM while
+            // converting to Zod only at validation time (serveInputSchema /
+            // ensureZodSchema).
             writeTo[mcpName + MCP_TOOL_SEPARATOR + name] = {
-              inputSchema: convertJsonSchemaToZod(inputSchema as any) as any,
+              inputSchema: (inputSchema ?? {
+                type: 'object',
+                properties: {},
+              }) as Record<string, unknown>,
               endsAgentStep: true,
               description,
             }

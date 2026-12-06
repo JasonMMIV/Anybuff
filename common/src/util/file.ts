@@ -42,9 +42,10 @@ export const customToolDefinitionsSchema = z
   .record(
     z.string(),
     z.object({
-      // inputSchema can be a Zod schema (from MCP tools) or a JSON Schema object
-      // (from SDK custom tools that have been serialized). The agent-runtime
-      // converts JSON schemas to Zod using ensureZodSchema() before use.
+      // inputSchema can be a raw JSON Schema object (from MCP tools and
+      // serialized SDK custom tools) or a Zod schema (from in-process custom
+      // tools). The agent-runtime serves raw JSON Schema verbatim to the model
+      // and converts it to Zod only at validation time (ensureZodSchema()).
       inputSchema: z.custom<z.ZodType | Record<string, unknown>>(),
       endsAgentStep: z.boolean().optional().default(false),
       description: z.string().optional(),

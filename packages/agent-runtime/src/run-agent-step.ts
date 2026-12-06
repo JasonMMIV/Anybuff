@@ -30,7 +30,7 @@ import {
   userMessage,
 } from '@codebuff/common/util/messages'
 import { type ToolSet } from 'ai'
-import { cloneDeep, mapValues } from 'lodash'
+import { mapValues } from 'lodash'
 import z from 'zod/v4'
 
 import { maybeCompactHistory } from './compact-history'
@@ -38,6 +38,7 @@ import { CACHE_DEBUG_FULL_LOGGING } from './constants'
 import { getMCPToolData } from './mcp'
 import { getAgentStreamFromTemplate } from './prompt-agent-stream'
 import { isThinkOnlyResponse } from './util/think-tags'
+import { cloneDeepKeepingZod } from './util/zod-safe-clone'
 import { keepTailForCompaction } from './util/compaction-tail'
 import { isUsableSummary, summaryFromReply } from './util/summary-format'
 import {
@@ -217,6 +218,19 @@ export function toTokenCountInputSchema(
     } catch {
       jsonSchema = { type: 'object', properties: {} }
     }
+  } else if (
+    typeof inputSchema === 'object' &&
+    !Array.isArray(inputSchema) &&
+    'jsonSchema' in inputSchema &&
+    typeof (inputSchema as { jsonSchema?: unknown }).jsonSchema === 'object' &&
+    (inputSchema as { jsonSchema?: unknown }).jsonSchema !== null &&
+    !Array.isArray((inputSchema as { jsonSchema?: unknown }).jsonSchema)
+  ) {
+    // Unwrap AI SDK jsonSchema() wrapper produced by serveInputSchema() so
+    // local token estimation measures the real JSON Schema, not wrapper fields.
+    jsonSchema = {
+      ...(inputSchema as { jsonSchema: Record<string, unknown> }).jsonSchema,
+    }
   } else if (typeof inputSchema === 'object' && !Array.isArray(inputSchema)) {
     // Already a plain object (e.g. a pre-serialized JSON Schema) — copy it.
     jsonSchema = { ...(inputSchema as Record<string, unknown>) }
@@ -247,7 +261,7 @@ async function additionalToolDefinitions(
 ): Promise<CustomToolDefinitions> {
   const { agentTemplate, fileContext } = params
 
-  const defs = cloneDeep(
+  const defs = cloneDeepKeepingZod(
     Object.fromEntries(
       Object.entries(fileContext.customToolDefinitions).filter(([toolName]) =>
         agentTemplate!.toolNames.includes(toolName),
@@ -1102,6 +1116,7 @@ export async function loopAgentSteps(
         },
         agentTools,
         skills: fileContext.skills ?? {},
+        logger,
       })
 
   const hasUserMessage = Boolean(

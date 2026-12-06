@@ -1,3 +1,4 @@
+import { jsonSchema as aiJsonSchema } from 'ai'
 import { describe, expect, it } from 'bun:test'
 import z from 'zod/v4'
 
@@ -74,5 +75,38 @@ describe('toTokenCountInputSchema', () => {
   it('returns undefined for null/undefined input', () => {
     expect(toTokenCountInputSchema(null)).toBeUndefined()
     expect(toTokenCountInputSchema(undefined)).toBeUndefined()
+  })
+
+  it('unwraps the AI SDK jsonSchema() wrapper from custom/MCP tools', () => {
+    const wrapped = aiJsonSchema({
+      type: 'object',
+      properties: { pageId: { type: 'number' } },
+      required: ['pageId'],
+    })
+
+    const result = toTokenCountInputSchema(wrapped)!
+
+    expect(result).toEqual({
+      type: 'object',
+      properties: { pageId: { type: 'number' } },
+      required: ['pageId'],
+    })
+    // The wrapper's own fields must not leak into local token estimation.
+    expect(result).not.toHaveProperty('_type')
+    expect(result).not.toHaveProperty('validate')
+    expect(result).not.toHaveProperty('jsonSchema')
+  })
+
+  it("unwraps a jsonSchema() wrapper with no top-level type and backfills it", () => {
+    const wrapped = aiJsonSchema({
+      properties: { x: { type: 'string' } },
+    })
+
+    const result = toTokenCountInputSchema(wrapped)
+
+    expect(result).toEqual({
+      type: 'object',
+      properties: { x: { type: 'string' } },
+    })
   })
 })

@@ -185,10 +185,13 @@ export function setFreeModeCapacityDeferralListener(
  * Layering: `supported === false` (an explicit "cannot reason" declaration)
  * always wins and returns nothing. `efforts` is the caller-merged ladder —
  * declared `modelCapabilities.reasoning.efforts` over the ADR-25 seed table
- * — and the preferred rung is picked when the ladder allows it, otherwise
- * the highest rung the ladder offers. With no ladder at all, a pick is made
- * only when `supported === true` was explicitly declared: guessing a rung
- * for an unknown model would be suppression's close cousin (ADR-10).
+ * — and the preferred rung is picked when the ladder allows it. Floor rule:
+ * when the preferred rung is `low`, a low tier never snaps upward — it takes
+ * `minimal` when the ladder offers it, otherwise no reasoning effort at all
+ * (ADR-10/26/32: never suppress, never inflate native reasoning). With no
+ * ladder at all, a pick is made only when `supported === true` was explicitly
+ * declared: guessing a rung for an unknown model would be suppression's close
+ * cousin (ADR-10).
  */
 export function selectAdaptiveReasoningEffort(params: {
   agentId?: string
@@ -204,7 +207,7 @@ export function selectAdaptiveReasoningEffort(params: {
       ? 'high'
       : /editor|test-writer|general-agent|base2|base$/.test(id)
         ? 'medium'
-        : /file-picker|code-searcher|context-pruner|researcher|synthesizer/.test(
+        : /file-picker|code-searcher|context-pruner|researcher|synthesizer|browser-use/.test(
               id,
             )
           ? 'low'
@@ -212,6 +215,12 @@ export function selectAdaptiveReasoningEffort(params: {
   const efforts = params.efforts
   if (!efforts?.length) return params.supported ? preferred : undefined
   if (efforts.includes(preferred)) return preferred
+  // Low-tier agents must never snap UP to high/medium when the ladder lacks
+  // 'low' — pick 'minimal' if offered, otherwise omit and let the provider use
+  // its default (never snap to 'none', preserving ADR-10/ADR-32).
+  if (preferred === 'low') {
+    return efforts.includes('minimal') ? 'minimal' : undefined
+  }
   const order: AnybuffReasoningEffort[] = ['high', 'medium', 'low', 'minimal', 'none']
   return order.find((effort) => efforts.includes(effort))
 }

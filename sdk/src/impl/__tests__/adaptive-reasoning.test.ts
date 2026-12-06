@@ -245,4 +245,31 @@ describe('selectAdaptiveReasoningEffort', () => {
     ).toBe('medium')
     expect(selectAdaptiveReasoningEffort({ agentId: 'base2' })).toBeUndefined()
   })
+
+  it('browser-use prefers low and never snaps up when the ladder lacks it', () => {
+    expect(
+      selectAdaptiveReasoningEffort({
+        agentId: 'browser-use',
+        supported: true,
+        efforts: ['low', 'medium', 'high'],
+      }),
+    ).toBe('low')
+
+    // A ladder without 'low' must not promote a low-tier agent to 'high'.
+    expect(
+      selectAdaptiveReasoningEffort({
+        agentId: 'browser-use',
+        supported: true,
+        efforts: ['medium', 'high'],
+      }),
+    ).toBeUndefined()
+
+    expect(
+      selectAdaptiveReasoningEffort({
+        agentId: 'browser-use',
+        supported: true,
+        efforts: ['minimal', 'medium', 'high'],
+      }),
+    ).toBe('minimal')
+  })
 })

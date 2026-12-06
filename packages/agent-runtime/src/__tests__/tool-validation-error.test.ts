@@ -796,4 +796,100 @@ describe('tool validation error handling', () => {
     )
     expect(orphanToolResults.length).toBe(0)
   })
+
+  it('repairs string-wrapped numeric MCP parameters before execution', async () => {
+    // Open-source reasoning models sometimes send pageId as "1". The repair
+    // must happen before validation AND the repaired object must be what the
+    // MCP server actually receives (stream -> executeCustomToolCall ->
+    // parseRawCustomToolCall -> requestToolCall).
+    const toolName = 'chrome-devtools__click'
+    const agentWithBrowserTool: AgentTemplate = {
+      ...testAgentTemplate,
+      toolNames: [toolName, 'end_turn'],
+    }
+
+    const fileContextWithBrowserTool = {
+      ...mockFileContext,
+      customToolDefinitions: {
+        [toolName]: {
+          inputSchema: {
+            type: 'object',
+            properties: {
+              pageId: { type: 'number' },
+              uid: { type: 'string' },
+            },
+            required: ['pageId', 'uid'],
+            additionalProperties: false,
+          },
+          endsAgentStep: false,
+          description: 'Click an element',
+        },
+      },
+    }
+
+    const stringPageIdChunk = {
+      type: 'tool-call' as const,
+      toolName,
+      toolCallId: 'browser-tool-call-id',
+      input: { pageId: '1', uid: '1_11' } as Record<string, unknown>,
+    }
+
+    async function* mockStream() {
+      yield stringPageIdChunk
+      return promptSuccess('mock-message-id')
+    }
+
+    const sessionState = getInitialSessionState(fileContextWithBrowserTool)
+    const agentState = sessionState.mainAgentState
+    const responseChunks: (string | PrintModeEvent)[] = []
+    const requestedInputs: Record<string, unknown>[] = []
+
+    agentRuntimeImpl.requestToolCall = async (params) => {
+      requestedInputs.push(params.input as Record<string, unknown>)
+      return { output: jsonToolResult({ ok: true }) }
+    }
+
+    await processStream({
+      ...agentRuntimeImpl,
+      agentContext: {},
+      agentState,
+      agentStepId: 'test-step-id',
+      agentTemplate: agentWithBrowserTool,
+      ancestorRunIds: [],
+      clientSessionId: 'test-session',
+      fileContext: fileContextWithBrowserTool,
+      fingerprintId: 'test-fingerprint',
+      fullResponse: '',
+      localAgentTemplates: { 'test-agent': agentWithBrowserTool },
+      messages: [],
+      prompt: 'test prompt',
+      repoId: undefined,
+      repoUrl: undefined,
+      runId: 'test-run-id',
+      signal: new AbortController().signal,
+      stream: mockStream(),
+      system: 'test system',
+      tools: {},
+      userId: 'test-user',
+      userInputId: 'test-input-id',
+      onCostCalculated: async () => {},
+      onResponseChunk: (chunk) => {
+        responseChunks.push(chunk)
+      },
+    })
+
+    const errorEvents = responseChunks.filter(
+      (chunk): chunk is Extract<PrintModeEvent, { type: 'error' }> =>
+        typeof chunk !== 'string' && chunk.type === 'error',
+    )
+    expect(errorEvents).toHaveLength(0)
+
+    const toolCallEvents = responseChunks.filter(
+      (chunk): chunk is Extract<PrintModeEvent, { type: 'tool_call' }> =>
+        typeof chunk !== 'string' && chunk.type === 'tool_call',
+    )
+    expect(toolCallEvents).toHaveLength(1)
+    expect(toolCallEvents[0].input).toEqual({ pageId: 1, uid: '1_11' })
+    expect(requestedInputs).toEqual([{ pageId: 1, uid: '1_11' }])
+  })
 })

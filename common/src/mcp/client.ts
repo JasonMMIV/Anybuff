@@ -8,11 +8,7 @@ import { getErrorObject } from '../util/error'
 import type { MCPConfig } from '../types/mcp'
 import type { ToolResultOutput } from '../types/messages/content-part'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import type {
-  BlobResourceContents,
-  CallToolResult,
-  TextResourceContents,
-} from '@modelcontextprotocol/sdk/types.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 
 // Cap on how much of a failed stdio server's stderr we retain for the error
 // message — enough to show the real failure without unbounded growth.
@@ -23,6 +19,12 @@ const listToolsCache: Record<
   string,
   ReturnType<typeof Client.prototype.listTools>
 > = {}
+// Clients that have completed at least one successful listTools call. Used to
+// distinguish a dead-at-startup server (evict it) from a working one whose
+// later call failed (leave it alone). Keyed by instance, not clientId: a
+// disconnected client's late-resolving listing must not mark a replacement
+// client (which may reuse the same config hash) as successfully listed.
+let listedClients = new WeakSet<Client>()
 
 /**
  * Substitutes environment variable references ($VAR_NAME) in a string with their values.
@@ -168,7 +170,25 @@ export function listMCPTools(
     throw new Error(`listTools: client not found with id: ${clientId}`)
   }
   if (!listToolsCache[clientId]) {
-    listToolsCache[clientId] = client.listTools(...args)
+    const listing = client.listTools(...args)
+    listToolsCache[clientId] = listing
+    listing.then(
+      () => {
+        listedClients.add(client)
+      },
+      () => {
+        if (listToolsCache[clientId] === listing) {
+          delete listToolsCache[clientId]
+        }
+        // If this client has never succeeded at listTools (startup crash /
+        // broken stdio pipe), evict it from runningClients and close it so
+        // the next retry spawns a fresh server instead of retrying a corpse.
+        if (!listedClients.has(client) && runningClients[clientId] === client) {
+          delete runningClients[clientId]
+          void client.close().catch(() => {})
+        }
+      },
+    )
   }
   return listToolsCache[clientId]
 }
@@ -183,6 +203,7 @@ export async function disconnectMCPClient(clientId: string): Promise<void> {
   const client = runningClients[clientId]
   delete runningClients[clientId]
   delete listToolsCache[clientId]
+  if (client) listedClients.delete(client)
   if (!client) return
   try {
     await client.close()
@@ -191,12 +212,72 @@ export async function disconnectMCPClient(clientId: string): Promise<void> {
   }
 }
 
-function getResourceData(
-  resource: TextResourceContents | BlobResourceContents,
-): string {
-  if ('text' in resource) return resource.text as string
-  if ('blob' in resource) return resource.blob as string
-  return ''
+function getResourceBlob(resource: { blob?: unknown }): string {
+  return typeof resource.blob === 'string' ? resource.blob : ''
+}
+
+/**
+ * Maps MCP CallToolResult content blocks onto the tool-result parts the
+ * agent runtime understands. Pure and exported so the mapping can be unit
+ * tested without standing up an MCP client.
+ */
+export function mapMCPContentToToolResultOutputs(
+  content: CallToolResult['content'],
+): ToolResultOutput[] {
+  return content.map((c: (typeof content)[number]) => {
+    if (c.type === 'text') {
+      return {
+        type: 'json',
+        value: c.text,
+      } satisfies ToolResultOutput
+    }
+    if (c.type === 'audio' || c.type === 'image') {
+      return {
+        type: 'media',
+        data: c.data,
+        mediaType: c.mimeType,
+      } satisfies ToolResultOutput
+    }
+    if (c.type === 'resource') {
+      const resource = c.resource as {
+        uri: string
+        mimeType?: string
+        text?: unknown
+        blob?: unknown
+      }
+      // Property presence is not enough: `{ text: undefined, blob }` is still a
+      // binary resource.
+      if (typeof resource.text === 'string') {
+        return {
+          type: 'json',
+          value: resource.text,
+        } satisfies ToolResultOutput
+      }
+      const mimeType = resource.mimeType ?? 'application/octet-stream'
+      const blobData = getResourceBlob(resource)
+      if (mimeType.startsWith('image/')) {
+        return {
+          type: 'media',
+          data: blobData,
+          mediaType: mimeType,
+        } satisfies ToolResultOutput
+      }
+      return {
+        type: 'json',
+        value: `[Binary resource ${resource.uri}: ${mimeType}, ~${Math.round(
+          (blobData.length * 3) / 4,
+        )} bytes, not displayable]`,
+      } satisfies ToolResultOutput
+    }
+    const fallbackValue =
+      'uri' in c && typeof (c as { uri: unknown }).uri === 'string'
+        ? (c as { uri: string }).uri
+        : JSON.stringify(c)
+    return {
+      type: 'json',
+      value: fallbackValue,
+    } satisfies ToolResultOutput
+  })
 }
 
 export async function callMCPTool(
@@ -209,43 +290,21 @@ export async function callMCPTool(
   }
   const callResult = await client.callTool(...args)
   const result = callResult as CallToolResult
-  const content = result.content
+  return mapMCPContentToToolResultOutputs(result.content)
+}
 
-  return content.map((c: (typeof content)[number]) => {
-    if (c.type === 'text') {
-      return {
-        type: 'json',
-        value: c.text,
-      } satisfies ToolResultOutput
-    }
-    if (c.type === 'audio') {
-      return {
-        type: 'media',
-        data: c.data,
-        mediaType: c.mimeType,
-      } satisfies ToolResultOutput
-    }
-    if (c.type === 'image') {
-      return {
-        type: 'media',
-        data: c.data,
-        mediaType: c.mimeType,
-      } satisfies ToolResultOutput
-    }
-    if (c.type === 'resource') {
-      return {
-        type: 'media',
-        data: getResourceData(c.resource),
-        mediaType: c.resource.mimeType ?? 'text/plain',
-      } satisfies ToolResultOutput
-    }
-    const fallbackValue =
-      'uri' in c && typeof (c as { uri: unknown }).uri === 'string'
-        ? (c as { uri: string }).uri
-        : JSON.stringify(c)
-    return {
-      type: 'json',
-      value: fallbackValue,
-    } satisfies ToolResultOutput
-  })
+/** @internal Test-only hook for injecting a mock MCP client. */
+export function __setMCPClientForTest(
+  clientId: string,
+  client: Pick<Client, 'listTools' | 'callTool' | 'close'>,
+): void {
+  runningClients[clientId] = client as Client
+  delete listToolsCache[clientId]
+}
+
+/** @internal Test-only hook for resetting module caches between tests. */
+export function __resetMCPClientStateForTest(): void {
+  for (const key of Object.keys(runningClients)) delete runningClients[key]
+  for (const key of Object.keys(listToolsCache)) delete listToolsCache[key]
+  listedClients = new WeakSet<Client>()
 }

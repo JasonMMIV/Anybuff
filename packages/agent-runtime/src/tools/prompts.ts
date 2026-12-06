@@ -7,11 +7,17 @@ import { getToolCallString } from '@codebuff/common/tools/utils'
 import { buildArray } from '@codebuff/common/util/array'
 import { formatAvailableSkillsXml } from '@codebuff/common/util/skills'
 import { pluralize } from '@codebuff/common/util/string'
-import { cloneDeep } from 'lodash'
 import z from 'zod/v4'
-import { convertJsonSchemaToZod } from 'zod-from-json-schema'
+
+import { cloneDeepKeepingZod } from '../util/zod-safe-clone'
+import {
+  ensureJsonSchemaCompatible,
+  ensureZodSchema,
+  serveInputSchema,
+} from './serve-input-schema'
 
 import type { ToolName } from '@codebuff/common/tools/constants'
+import type { Logger } from '@codebuff/common/types/contracts/logger'
 import type { SkillsMap } from '@codebuff/common/types/skill'
 import type {
   CustomToolDefinitions,
@@ -19,33 +25,8 @@ import type {
 } from '@codebuff/common/util/file'
 import type { ToolSet } from 'ai'
 
-/**
- * Ensures the inputSchema is a Zod schema. If it's a JSON Schema object
- * (from SDK custom tools that were serialized), converts it to Zod.
- */
-export function ensureZodSchema(
-  schema: z.ZodType | Record<string, unknown>,
-): z.ZodType {
-  // Check if it's already a Zod schema by looking for the safeParse method
-  if (
-    schema &&
-    typeof (schema as { safeParse?: unknown }).safeParse === 'function'
-  ) {
-    return schema as z.ZodType
-  }
-  // JSON Schema object - convert to Zod
-  return convertJsonSchemaToZod(schema as Record<string, unknown>)
-}
-
-function ensureJsonSchemaCompatible(schema: z.ZodType): z.ZodType {
-  try {
-    z.toJSONSchema(schema, { io: 'input' })
-    return schema
-  } catch {
-    const fallback = z.object({}).passthrough()
-    return schema.description ? fallback.describe(schema.description) : fallback
-  }
-}
+// Re-exported for existing consumers (tool-executor.ts, tests).
+export { ensureZodSchema }
 
 function toJsonSchemaSafe(schema: z.ZodType): Record<string, unknown> {
   try {
@@ -280,7 +261,7 @@ export const fullToolList = (
       const toolDef = additionalToolDefinitions[toolName]
       return buildToolDescription({
         toolName,
-        schema: ensureZodSchema(toolDef.inputSchema),
+        schema: ensureZodSchema(toolDef.inputSchema, { name: toolName }),
         description: toolDef.description,
         endsAgentStep: toolDef.endsAgentStep ?? true,
         exampleInputs: toolDef.exampleInputs,
@@ -322,7 +303,7 @@ export const getShortToolInstructions = (
       const { inputSchema, endsAgentStep } = additionalToolDefinitions[name]
       return buildShortToolDescription({
         toolName: name,
-        schema: ensureZodSchema(inputSchema),
+        schema: ensureZodSchema(inputSchema, { name }),
         endsAgentStep: endsAgentStep ?? true,
       })
     }),
@@ -363,6 +344,7 @@ export async function getToolSet(params: {
   additionalToolDefinitions: () => Promise<CustomToolDefinitions>
   agentTools: ToolSet
   skills: SkillsMap
+  logger?: Logger
 }): Promise<ToolSet> {
   const {
     toolNames,
@@ -370,6 +352,7 @@ export async function getToolSet(params: {
     additionalToolDefinitions,
     agentTools,
     skills,
+    logger,
   } = params
 
   // Generate available skills XML for the skill tool description
@@ -418,11 +401,16 @@ export async function getToolSet(params: {
 
   const toolDefinitions = await additionalToolDefinitions()
   for (const [toolName, toolDefinition] of Object.entries(toolDefinitions)) {
-    const clonedDef = cloneDeep(toolDefinition)
-    // Custom tool inputSchema may be JSON Schema (from SDK) or Zod (from MCP)
-    // Ensure it's a Zod schema for the AI SDK
-    const zodSchema = ensureZodSchema(clonedDef.inputSchema)
-    const safeSchema = ensureJsonSchemaCompatible(zodSchema)
+    const clonedDef = cloneDeepKeepingZod(toolDefinition)
+    // Custom/MCP tool inputSchema is typically a raw JSON Schema object (or a
+    // Zod schema for in-process custom tools). Serve raw JSON Schema verbatim
+    // so the model sees every declared property/type/required field. Use the
+    // pre-clone reference: serveInputSchema does not mutate it, and stable
+    // identity keeps the compiled-schema cache warm across steps.
+    const safeSchema = serveInputSchema(toolDefinition.inputSchema, {
+      name: toolName,
+      logger,
+    })
     toolSet[toolName] = {
       ...clonedDef,
       inputSchema: safeSchema,

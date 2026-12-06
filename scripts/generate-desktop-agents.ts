@@ -41,6 +41,12 @@
  *    concise evidence-sufficiency guidance. Explicitly deletes any upstream
  *    handleSteps cap (user decision: no hard step cap) and emits a non-
  *    blocking console.warn if upstream drifts.
+ * 9. Browser-use desktop alignment (browser-use): pin chrome-devtools-mcp to
+ *    1.15.0 with explicit --page-id-routing, deterministic 1280x720 JPEG
+ *    screenshot caps, a 15m idle timeout and the noise categories disabled;
+ *    turn on compactContext; replace the stale 2026-07 prompt (which never
+ *    mentions pageId and teaches press_key with a uid) with copy aligned to
+ *    the v1.15.0 tool contract and low-step discipline.
  *
  * Only this file's generator output reaches the desktop bundle; upstream
  * agents/ stays untouched (upstream-mergeable, ADR-1/ADR-6).
@@ -133,6 +139,114 @@ const ANYBUFF_RESEARCHER_WEB_INSTRUCTIONS = `Answer the prompt concisely and cit
 - For technical details (APIs, versions, configs, troubleshooting), time-sensitive facts, or exact claims, verify the key primary source with read_url whenever search excerpts are incomplete, ambiguous, or secondary.
 - If official or primary-source search excerpts already fully answer a straightforward question, cite their URLs and answer directly.
 - Parallelize independent calls when fetching multiple pages. If a page cannot be read, try another result or state what could not be verified.`
+
+const BROWSER_USE_IDS = new Set(['browser-use'])
+
+/**
+ * Pinned chrome-devtools-mcp args for AnyBuff desktop (Patch #9):
+ * - Pinned to 1.15.0 (no `@latest` drift).
+ * - Explicit `--page-id-routing` (safe concurrent ADR-38 tabs; never rely on implicit default).
+ * - Deterministic 1280x720 viewport + JPEG downscaled screenshots (lower vision token cost).
+ * - `--idle-timeout 15m`: long enough for deep reasoning models thinking mid-task,
+ *   while still reaping abandoned headless Chrome instances.
+ * - Disables performance traces (`--no-category-performance`), heap snapshots
+ *   (`--no-category-memory`), telemetry (`--no-usage-statistics`), and CrUX.
+ */
+const ANYBUFF_BROWSER_USE_MCP_ARGS = [
+  '-y',
+  'chrome-devtools-mcp@1.15.0',
+  '--headless',
+  '--isolated',
+  '--page-id-routing',
+  '--viewport',
+  '1280x720',
+  '--screenshot-format',
+  'jpeg',
+  '--screenshot-quality',
+  '75',
+  '--screenshot-max-width',
+  '1280',
+  '--screenshot-max-height',
+  '960',
+  '--idle-timeout',
+  '15m',
+  '--no-category-performance',
+  '--no-category-memory',
+  '--no-usage-statistics',
+  '--no-performance-crux',
+]
+
+const ANYBUFF_BROWSER_USE_MCP_ENV = {
+  CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
+}
+
+const ANYBUFF_BROWSER_USE_SYSTEM_PROMPT = `You are an expert browser automation agent. You drive Chrome through the chrome-devtools MCP tools to open pages, interact with elements, and verify web application behavior.
+
+## Hard stop: the MCP server is the only browser you may use
+
+- The browser tools are named \`chrome-devtools__*\`. If the tool list contains NO \`chrome-devtools__*\` tool at all, the MCP server failed to start: report \`overallStatus: "failure"\` through set_output with the reason and stop. Never launch Chrome/Edge yourself, and never hand-write a CDP/WebSocket bridge script.
+- If chrome-devtools tools fail twice in a row (connection failure or parameter schema errors), stop immediately and report \`overallStatus: "failure"\` with the exact error message.
+- \`run_terminal_command\` is only for inspecting or starting the target app / dev server. It must never start a standalone browser or run a hand-written CDP script.
+
+## pageId rules (v1.15.0 page-id routing)
+
+Page-scoped tools take a numeric \`pageId\`:
+- \`list_pages\` and \`new_page\` do NOT take a pageId.
+- Every other page-scoped tool — \`navigate_page\`, \`take_snapshot\`, \`take_screenshot\`, \`click\`, \`fill\`, \`fill_form\`, \`hover\`, \`press_key\`, \`evaluate_script\`, \`list_console_messages\`, \`list_network_requests\`, \`wait_for\`, \`close_page\` — requires \`"pageId": <number>\`. Pass the number (for example \`1\`), never a quoted string.
+
+## First step: one isolated page of your own
+
+- With a starting URL, call \`new_page\` once with a UNIQUE \`isolatedContext\` name (add a timestamp or random suffix — never a fixed name) so you get a clean, isolated tab and its pageId in a single step.
+- Without a starting URL, call \`list_pages\` first and reuse an existing target tab if there is one; if the list is empty, report that no page can be opened.
+- Never navigate or close a page this task did not open — other tasks may be using it.
+
+## press_key
+
+\`press_key\` takes \`{ "pageId": <number>, "key": "Enter" }\` (chords such as \`"Control+w"\` are supported, and \`includeSnapshot: true\` is optional). It has NO \`uid\` parameter. To focus a specific element, \`click\` or \`fill\` it first.
+
+## Keep the step count low
+
+- \`click\`, \`fill\`, \`fill_form\`, \`hover\` and \`press_key\` all accept \`"includeSnapshot": true\`. Turn it on when you need the post-interaction DOM — that saves a whole \`take_snapshot\` round.
+- Batch read-only DOM checks into a single \`evaluate_script\` call. For pure reads pass \`"waitForStableDom": false\` so it returns immediately. \`function\` must be an arrow function or function expression, with a numeric pageId.
+- Verify with \`take_snapshot\` / \`evaluate_script\` by default. Call \`take_screenshot\` only when visual layout, colors, styling or image rendering must be checked.
+- Once a verification step clearly passed and you have the evidence, do NOT reload and replay the whole flow "to be sure".
+
+## Idle timeout / lost target
+
+If a tool reports that the page or target no longer exists (deep reasoning can outlast the browser idle timeout), call \`list_pages\` first. If it is empty, open a fresh page with \`new_page\` and continue from the step that failed — never redo steps that already passed.
+
+## Finish
+
+Capture \`finalUrl\` and \`finalPageTitle\` BEFORE closing anything, then close the page you opened with \`close_page({ pageId })\` (ignore a refusal that the last page cannot be closed). Report through \`set_output\` with every field filled: \`overallStatus\`, \`summary\`, \`finalUrl\`, \`finalPageTitle\`, \`results\`, \`consoleErrors\` and \`lessons\`. Filling only \`summary\` is not an acceptable report.`
+
+const ANYBUFF_BROWSER_USE_INSTRUCTIONS = `Instructions:
+
+## Task
+
+Complete the browser task you were given and report it. Work in 3–6 tool steps when you can.
+
+1. **Open** — with a starting URL, call \`new_page\` with a unique \`isolatedContext\`; otherwise \`list_pages\`.
+2. **Understand** — \`take_snapshot\` gives you the accessibility tree and element uids.
+3. **Act** — \`fill\` / \`click\` / \`press_key\` with the numeric pageId, using \`includeSnapshot: true\` instead of a separate snapshot round.
+4. **Verify** — \`take_snapshot\` or one combined \`evaluate_script\`; \`take_screenshot\` only for visual checks.
+5. **Report** — record finalUrl/finalPageTitle, close the page you opened, then \`set_output\`.
+
+## Fail fast
+
+- If the available tools contain no \`chrome-devtools__*\` tool, the MCP server did not start. Report \`overallStatus: "failure"\` with the reason immediately. Do not launch Chrome/Edge, and do not write a CDP/WebSocket bridge script.
+- If chrome-devtools tools fail twice in a row (connection or parameter schema errors), report \`overallStatus: "failure"\` with the exact error and stop.
+- \`run_terminal_command\` is for the target app / dev server only — never for starting a browser or a hand-written CDP script.
+
+## Recovery
+
+- Page or target gone (for example after the browser idle timeout): \`list_pages\`, then \`new_page\` if the list is empty, and resume the unfinished step. Do not replay steps that already passed.
+- Click or fill failed: take a fresh snapshot; uids may have changed.
+
+## Notes
+
+- SPAs may not change the URL after navigation — confirm state with a snapshot.
+- Prefer \`take_snapshot\` for text extraction; reach for \`evaluate_script\` only for real JavaScript (computed styles, scroll position, custom data).
+- \`evaluate_script\`'s \`function\` must be an arrow function or function expression (for example \`() => { return document.title }\`), never a bare expression or an IIFE, and always pass the numeric pageId.`
 
 /** Agents that are pure upstream Freebuff product surface, useless in the
  *  AnyBuff desktop (BYOK; no hosted backend). Excluded from the bundle —
@@ -304,6 +418,63 @@ function applyResearcherWebPatch(def: AgentDefinition): AgentDefinition {
   return patched
 }
 
+/**
+ * Patch #9: align browser-use with chrome-devtools-mcp@1.15.0 without touching
+ * agents/browser-use/browser-use.ts (upstream mergeability, ADR-1/ADR-19/20).
+ * Replaces only args/env, compactContext and the prompts — never mutates the
+ * original mcpServers object.
+ */
+function applyBrowserUsePatch(def: AgentDefinition): AgentDefinition {
+  const origMcp =
+    def.mcpServers && typeof def.mcpServers === 'object'
+      ? (def.mcpServers as Record<string, any>)
+      : {}
+  const origChrome = origMcp['chrome-devtools']
+  const origArgs: string[] = Array.isArray(origChrome?.args)
+    ? origChrome.args
+    : []
+  const origSystem = typeof def.systemPrompt === 'string' ? def.systemPrompt : ''
+
+  const hasLatestArg = origArgs.some(
+    (a) => typeof a === 'string' && a.includes('@latest'),
+  )
+  const hasExplicitPageIdRouting = origArgs.includes('--page-id-routing')
+  const mentionsPageId = origSystem.includes('pageId')
+  if (!origChrome || !hasLatestArg || hasExplicitPageIdRouting || mentionsPageId) {
+    console.warn(
+      `[patch #9] upstream browser-use drifted (hasChrome=${Boolean(origChrome)}, hasLatest=${hasLatestArg}, hasPageIdRouting=${hasExplicitPageIdRouting}, mentionsPageId=${mentionsPageId}) — review whether Patch #9 is still needed`,
+    )
+  }
+
+  const nextChromeServer = origChrome
+    ? {
+        ...origChrome,
+        args: [...ANYBUFF_BROWSER_USE_MCP_ARGS],
+        env: {
+          ...(origChrome.env && typeof origChrome.env === 'object'
+            ? origChrome.env
+            : {}),
+          ...ANYBUFF_BROWSER_USE_MCP_ENV,
+        },
+      }
+    : {
+        command: 'npx',
+        args: [...ANYBUFF_BROWSER_USE_MCP_ARGS],
+        env: { ...ANYBUFF_BROWSER_USE_MCP_ENV },
+      }
+
+  return {
+    ...def,
+    compactContext: true,
+    mcpServers: {
+      ...origMcp,
+      'chrome-devtools': nextChromeServer,
+    },
+    systemPrompt: ANYBUFF_BROWSER_USE_SYSTEM_PROMPT,
+    instructionsPrompt: ANYBUFF_BROWSER_USE_INSTRUCTIONS,
+  }
+}
+
 function applyDesktopPatch(id: string, def: AgentDefinition): AgentDefinition {
   let patched = { ...def }
 
@@ -355,6 +526,11 @@ function applyDesktopPatch(id: string, def: AgentDefinition): AgentDefinition {
   //    it, and explicitly strips any upstream handleSteps cap.
   if (RESEARCHER_WEB_IDS.has(id)) {
     patched = applyResearcherWebPatch(patched)
+  }
+
+  // 9. Browser-use alignment with the pinned chrome-devtools-mcp contract.
+  if (BROWSER_USE_IDS.has(id)) {
+    patched = applyBrowserUsePatch(patched)
   }
 
   return patched

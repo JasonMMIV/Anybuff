@@ -1,12 +1,13 @@
 import { endsAgentStepParam, toolNames } from '@codebuff/common/tools/constants'
 import { toolParams } from '@codebuff/common/tools/list'
 import { generateCompactId } from '@codebuff/common/util/string'
-import { cloneDeep } from 'lodash'
 
 import { getMCPToolData } from '../mcp'
 import { MCP_TOOL_SEPARATOR } from '../mcp-constants'
 import { getAgentShortName, getAgentToolName } from '../templates/prompts'
 import { formatValueForError } from '../util/format-value'
+import { repairCustomToolInput } from '../util/repair-custom-tool-input'
+import { cloneDeepKeepingZod } from '../util/zod-safe-clone'
 import { codebuffToolHandlers } from './handlers/list'
 import { getMatchingSpawn } from './handlers/tool/spawn-agent-utils'
 import { getAgentTemplate } from '../templates/agent-registry'
@@ -579,8 +580,14 @@ export function parseRawCustomToolCall(params: {
     input: unknown
   }
   autoInsertEndStepParam?: boolean
+  logger?: Logger
 }): CustomToolCall | ToolCallError {
-  const { customToolDefs, rawToolCall, autoInsertEndStepParam = false } = params
+  const {
+    customToolDefs,
+    rawToolCall,
+    autoInsertEndStepParam = false,
+    logger,
+  } = params
   const toolName = rawToolCall.toolName
 
   if (
@@ -618,16 +625,39 @@ export function parseRawCustomToolCall(params: {
 
   const rawSchema = customToolDefs?.[toolName]?.inputSchema
   if (rawSchema) {
-    const paramsSchema = ensureZodSchema(rawSchema)
-    const result = paramsSchema.safeParse(processedParameters)
+    // Open-source reasoning models occasionally wrap scalars in strings
+    // (pageId: "1"). Repair the wire wrapper against the tool's own JSON
+    // Schema before validation so the repaired parameters are what actually
+    // reaches the MCP server.
+    repairCustomToolInput(processedParameters, rawSchema)
+    const paramsSchema = ensureZodSchema(rawSchema, { name: toolName, logger })
+    let validationFailed = false
+    let failureIssues: unknown
+    try {
+      const result = paramsSchema.safeParse(processedParameters)
+      if (!result.success) {
+        validationFailed = true
+        failureIssues = result.error.issues
+      }
+    } catch (error) {
+      // Parity with serveInputSchema: a schema that throws at parse time must
+      // not abort the run when the payload may still be usable.
+      const detail = error instanceof Error ? error.message : String(error)
+      const message = `[anybuff-mcp] Runtime schema validation threw for "${toolName}"; allowing payload through.`
+      if (logger) {
+        logger.warn({ toolName, error: detail }, message)
+      } else {
+        console.warn(`${message} (${detail})`)
+      }
+    }
 
-    if (!result.success) {
+    if (validationFailed) {
       return {
         toolName: toolName,
         toolCallId: rawToolCall.toolCallId,
         input: rawToolCall.input,
         error: `Invalid parameters for ${toolName}: ${JSON.stringify(
-          result.error.issues,
+          failureIssues,
           null,
           2,
         )}`,
@@ -635,7 +665,7 @@ export function parseRawCustomToolCall(params: {
     }
   }
 
-  const input = JSON.parse(JSON.stringify(parsedInput.input))
+  const input = JSON.parse(JSON.stringify(processedParameters))
   if (endsAgentStepParam in input) {
     delete input[endsAgentStepParam]
   }
@@ -675,7 +705,7 @@ export async function executeCustomToolCall(
       ...params,
       toolNames: agentTemplate.toolNames,
       mcpServers: agentTemplate.mcpServers,
-      writeTo: cloneDeep(fileContext.customToolDefinitions),
+      writeTo: cloneDeepKeepingZod(fileContext.customToolDefinitions),
     }),
     rawToolCall: {
       toolName,
@@ -683,6 +713,7 @@ export async function executeCustomToolCall(
       input,
     },
     autoInsertEndStepParam,
+    logger,
   })
 
   // Filter out restricted tools - emit error instead of tool call/result
