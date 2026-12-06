@@ -13,6 +13,7 @@ import {
   XIcon
 } from './Icons'
 import type { PartialTabSelection } from '../utils/tab-selection'
+import { timeAgo } from '../utils/time-ago'
 
 export interface SearchResult {
   index: number
@@ -69,18 +70,6 @@ interface SidebarProps {
   activeTaskId?: string | null
 }
 
-function timeAgo(ts: number): string {
-  const diff = Date.now() - ts
-  const min = Math.floor(diff / 60000)
-  if (min < 1) return 'now'
-  if (min < 60) return `${min}m`
-  const hr = Math.floor(min / 60)
-  if (hr < 24) return `${hr}h`
-  const day = Math.floor(hr / 24)
-  if (day < 7) return `${day}d`
-  return new Date(ts).toLocaleDateString()
-}
-
 interface ContextMenuState {
   x: number
   y: number
@@ -102,9 +91,25 @@ export default function Sidebar(props: SidebarProps) {
   const [editingText, setEditingText] = useState('')
   const [confirmDeleteTask, setConfirmDeleteTask] = useState<{ project: ProjectRecord; task: TaskRecord } | null>(null)
   const [confirmRemoveProject, setConfirmRemoveProject] = useState<ProjectRecord | null>(null)
+  // Relative labels go stale while a window stays open; refresh them once a
+  // minute (and immediately when the window becomes visible again).
+  const [nowTick, setNowTick] = useState(() => Date.now())
 
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const projectContextMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const tick = () => setNowTick(Date.now())
+    const timer = window.setInterval(tick, 60_000)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') tick()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
 
   useEffect(() => {
     if (!contextMenu && !projectContextMenu) return
@@ -346,13 +351,13 @@ export default function Sidebar(props: SidebarProps) {
                           const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8)
                           setContextMenu({ x, y, project: p, task: t })
                         }}
-                        title={t.prompt}
+                        title={`${t.prompt}\n${new Date(t.updatedAt ?? t.createdAt).toLocaleString()}`}
                       >
                         {props.runningTaskIds?.has(t.id) ? (
                           <span className="spinner-ring task-running-spinner" />
                         ) : null}
                         <span className="task-text">{t.prompt}</span>
-                        <span className="task-time">{timeAgo(t.updatedAt ?? t.createdAt)}</span>
+                        <span className="task-time">{timeAgo(t.updatedAt ?? t.createdAt, nowTick)}</span>
                         <button
                           type="button"
                           className="row-more-btn"

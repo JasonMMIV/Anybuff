@@ -700,6 +700,8 @@ textarea {
   font-size: 11px;
   color: var(--text-2);
   flex-shrink: 0;
+  /* Digits keep the same width as the relative label counts up. */
+  font-variant-numeric: tabular-nums;
 }
 
 /* Context Menu */
