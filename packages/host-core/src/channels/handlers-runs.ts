@@ -48,7 +48,6 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
   }
 
   const taskId = typeof payload.taskId === 'string' && payload.taskId ? payload.taskId : undefined
-  const projectKey = await resolveProjectKey(payload.cwd)
 
   // Fast, non-authoritative pre-check before creating a task record or
   // rewriting anybuff.json. startRun repeats admission atomically with the
@@ -70,6 +69,14 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
 
   // One record per conversation: reuse the provided task or create a new one.
   // The record title comes from what the user typed (not the expanded prompt).
+  //
+  // This MUST stay before the first await (resolveProjectKey below): the
+  // renderer refreshes the sidebar immediately after dispatching runPrompt
+  // and expects the record to already exist ("created synchronously at the
+  // start of the handler"). Resolving the project key first awaits realpath +
+  // a git subprocess, letting that listProjects call run before the record is
+  // created — the new conversation then stayed invisible until the next
+  // restart.
   const title = (payload.displayText ?? payload.prompt).trim().slice(0, 300)
   const entry = getOrCreateSession(payload.cwd, title, taskId)
   // Persist supplied fields before the first run settles, so reopening the
@@ -93,6 +100,10 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
     typeof payload.reasoningEffort === 'string' && payload.reasoningEffort.trim()
       ? payload.reasoningEffort.trim()
       : storedSelection?.reasoningEffort
+
+  // Canonical working-tree identity for the run lock. Deliberately the first
+  // await in this handler — the task record above must already be durable.
+  const projectKey = await resolveProjectKey(payload.cwd)
 
   return await startRun({
     cwd: payload.cwd,
