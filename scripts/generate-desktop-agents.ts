@@ -204,6 +204,14 @@ Page-scoped tools take a numeric \`pageId\`:
 
 \`press_key\` takes \`{ "pageId": <number>, "key": "Enter" }\` (chords such as \`"Control+w"\` are supported, and \`includeSnapshot: true\` is optional). It has NO \`uid\` parameter. To focus a specific element, \`click\` or \`fill\` it first.
 
+## evaluate_script parameters
+
+- Put the JavaScript source in \`function\`. That is the ONLY script parameter — there is no \`expression\`, \`script\`, or \`code\` parameter.
+- Never pass \`sourcePath\`: a call takes exactly one script source, and it must be \`function\`.
+- Multi-line scripts are fine. A long \`function\` string is not truncated or dropped.
+- Shape: \`{ "pageId": 1, "function": "() => { return document.title }", "waitForStableDom": false }\`
+- Ignore any \`cb_easp\` field shown in the tool description — it is a harness field, not part of this tool.
+
 ## Keep the step count low
 
 - \`click\`, \`fill\`, \`fill_form\`, \`hover\` and \`press_key\` all accept \`"includeSnapshot": true\`. Turn it on when you need the post-interaction DOM — that saves a whole \`take_snapshot\` round.
@@ -246,7 +254,7 @@ Complete the browser task you were given and report it. Work in 3–6 tool steps
 
 - SPAs may not change the URL after navigation — confirm state with a snapshot.
 - Prefer \`take_snapshot\` for text extraction; reach for \`evaluate_script\` only for real JavaScript (computed styles, scroll position, custom data).
-- \`evaluate_script\`'s \`function\` must be an arrow function or function expression (for example \`() => { return document.title }\`), never a bare expression or an IIFE, and always pass the numeric pageId.`
+- \`evaluate_script\`'s \`function\` is the only script parameter (there is no \`expression\`, \`script\`, or \`code\`), must be an arrow function or function expression (for example \`() => { return document.title }\`), never a bare expression or an IIFE, always pass the numeric pageId, and never send \`sourcePath\`. Multi-line scripts are fine.`
 
 /** Agents that are pure upstream Freebuff product surface, useless in the
  *  AnyBuff desktop (BYOK; no hosted backend). Excluded from the bundle —

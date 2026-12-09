@@ -55,6 +55,18 @@ describe('bundledAgents["browser-use"] (Patch #9)', () => {
     expect(systemPrompt).toContain('"key": "Enter"')
   })
 
+  test('pins the evaluate_script parameter contract (no expression/script/code, no sourcePath)', () => {
+    const systemPrompt: string = agent.systemPrompt
+    expect(systemPrompt).toContain(
+      'there is no `expression`, `script`, or `code` parameter',
+    )
+    expect(systemPrompt).toContain('Never pass `sourcePath`')
+    expect(systemPrompt).toContain('Multi-line scripts are fine')
+    expect(agent.instructionsPrompt).toContain(
+      '`function` is the only script parameter',
+    )
+  })
+
   test('fails fast when the MCP server is missing and recovers a lost target', () => {
     const instructions: string = agent.instructionsPrompt
     expect(instructions).toContain('chrome-devtools__')

@@ -6,8 +6,10 @@ import type { Logger } from '@codebuff/common/types/contracts/logger'
 
 const jsonSchemaToZodCache = new WeakMap<Record<string, unknown>, z.ZodType>()
 
+type SchemaIssueOpts = { logger?: Logger; name?: string }
+
 function warnSchemaIssue(
-  opts: { logger?: Logger; name?: string } | undefined,
+  opts: SchemaIssueOpts | undefined,
   message: string,
   error: unknown,
 ): void {
@@ -16,6 +18,47 @@ function warnSchemaIssue(
     opts.logger.warn({ toolName: opts.name, error: detail }, message)
   } else {
     console.warn(`${message} (${detail})`)
+  }
+}
+
+/**
+ * One diagnostic line per (tool, parameter) pair per process. Unknown keys used
+ * to disappear silently when `validate` returned Zod's stripped `result.data`
+ * (v3.42: a script sent as `expression` instead of `function` was dropped
+ * locally, leaving `{pageId}`, and the MCP server answered with the misleading
+ * "Specify exactly one of function or sourcePath"). Values are deliberately
+ * never logged — only the parameter name and, for strings, its UTF-8 length.
+ */
+const warnedUnknownParameters = new Set<string>()
+
+function logUnknownParameters(
+  value: unknown,
+  properties: Record<string, unknown> | undefined,
+  opts: SchemaIssueOpts | undefined,
+): void {
+  if (!properties) return
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return
+  }
+  const toolName = opts?.name ?? 'unknown'
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.hasOwn(properties, key)) continue
+    const dedupeKey = `${toolName}\u0000${key}`
+    if (warnedUnknownParameters.has(dedupeKey)) continue
+    warnedUnknownParameters.add(dedupeKey)
+    const bytes =
+      typeof raw === 'string'
+        ? new TextEncoder().encode(raw).length
+        : undefined
+    const message =
+      `[anybuff-mcp] unknown-parameter: "${toolName}" received undeclared parameter "${key}"` +
+      (bytes === undefined ? '' : ` (${bytes} bytes)`) +
+      '; forwarding it unchanged so the MCP server can accept or reject it.'
+    if (opts?.logger) {
+      opts.logger.warn({ toolName, parameter: key, bytes }, message)
+    } else {
+      console.warn(message)
+    }
   }
 }
 
@@ -30,7 +73,7 @@ function warnSchemaIssue(
  */
 export function ensureZodSchema(
   schema: z.ZodType | Record<string, unknown>,
-  opts?: { logger?: Logger; name?: string },
+  opts?: SchemaIssueOpts,
 ): z.ZodType {
   if (
     schema &&
@@ -88,7 +131,7 @@ export function ensureJsonSchemaCompatible(
  */
 export function serveInputSchema(
   inputSchema: z.ZodType | Record<string, unknown>,
-  opts?: { logger?: Logger; name?: string },
+  opts?: SchemaIssueOpts,
 ): z.ZodType | ReturnType<typeof wrapJsonSchema> {
   if (
     inputSchema &&
@@ -109,6 +152,12 @@ export function serveInputSchema(
     rawJsonSchema.type == null || rawJsonSchema.type === ''
       ? { ...rawJsonSchema, type: 'object' }
       : { ...rawJsonSchema }
+  const declaredProperties =
+    normalizedJsonSchema.properties &&
+    typeof normalizedJsonSchema.properties === 'object' &&
+    !Array.isArray(normalizedJsonSchema.properties)
+      ? (normalizedJsonSchema.properties as Record<string, unknown>)
+      : undefined
 
   const validationSchema =
     cachedValidationSchema ?? ensureZodSchema(normalizedJsonSchema, opts)
@@ -121,9 +170,23 @@ export function serveInputSchema(
       validate: (value: unknown) => {
         try {
           const result = validationSchema.safeParse(value)
-          return result.success
-            ? { success: true as const, value: result.data }
-            : { success: false as const, error: result.error }
+          if (!result.success) {
+            return { success: false as const, error: result.error }
+          }
+          // Validation is a gate, not a rewriter. Returning `result.data`
+          // applies Zod's default object behavior (strip undeclared keys) and
+          // silently deletes model-supplied arguments before the MCP server
+          // sees them — a script sent as `expression` instead of `function`
+          // used to vanish here, leaving `{pageId}` and making
+          // chrome-devtools-mcp report "Specify exactly one of function or
+          // sourcePath". Forward the original payload instead so strict
+          // servers can reject the offending key by name.
+          //
+          // Do NOT add strict local validation here before aligning the
+          // synthetic `cb_easp` field that buildToolDescription advertises
+          // with what MCP tools actually accept (maintenance guide v3.42).
+          logUnknownParameters(value, declaredProperties, opts)
+          return { success: true as const, value }
         } catch (error) {
           warnSchemaIssue(
             opts,

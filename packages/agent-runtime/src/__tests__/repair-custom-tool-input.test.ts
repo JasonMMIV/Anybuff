@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 
+import { endsAgentStepParam } from '@codebuff/common/tools/constants'
+
 import { parseRawCustomToolCall } from '../tools/tool-executor'
 
 import type { CustomToolDefinitions } from '@codebuff/common/util/file'
@@ -298,5 +300,28 @@ describe('repairCustomToolInput via parseRawCustomToolCall', () => {
     }
     expect(warnings).toHaveLength(1)
     expect(warnings[0]?.toolName).toBe('chrome-devtools__tool')
+  })
+
+  it('forwards undeclared parameters unchanged and drops the harness end-step field', () => {
+    const result = parse(
+      {
+        type: 'object',
+        properties: {
+          pageId: { type: 'number' },
+          function: { type: 'string' },
+        },
+        required: ['pageId'],
+        additionalProperties: false,
+      },
+      { pageId: 1, expression: '() => 1', [endsAgentStepParam]: true },
+    )
+
+    expect('error' in result).toBe(false)
+    if (!('error' in result)) {
+      // The server must be able to reject the offending key by name; dropping
+      // it locally is exactly what caused the v3.42 incident.
+      expect(result.input).toEqual({ pageId: 1, expression: '() => 1' })
+      expect(endsAgentStepParam in result.input).toBe(false)
+    }
   })
 })

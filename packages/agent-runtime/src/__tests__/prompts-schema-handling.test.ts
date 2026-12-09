@@ -1,5 +1,6 @@
 import { TEST_AGENT_RUNTIME_IMPL } from '@codebuff/common/testing/impl/agent-runtime'
-import { asSchema } from 'ai'
+import { asSchema, type ToolSet } from 'ai'
+import { parseToolCall } from 'ai/internal'
 import { describe, test, expect, mock } from 'bun:test'
 import { convertJsonSchemaToZod } from 'zod-from-json-schema'
 import { z } from 'zod/v4'
@@ -561,6 +562,193 @@ describe('Schema handling error recovery', () => {
       expect(servedJson.type).toBe('object')
       expect(servedJson.properties).toEqual({ x: { type: 'string' } })
       expect(raw).not.toHaveProperty('type')
+    })
+
+    test('validate forwards the original payload so undeclared keys are never stripped', () => {
+      const evaluateScriptSchema = {
+        type: 'object',
+        properties: {
+          pageId: { type: 'number' },
+          function: { type: 'string' },
+          sourcePath: { type: 'string' },
+        },
+        required: ['pageId'],
+        additionalProperties: false,
+      }
+      const served = asSchema(
+        serveInputSchema(evaluateScriptSchema) as never,
+      ) as {
+        validate?: (value: unknown) => { success: boolean; value?: unknown }
+      }
+
+      const payload = { pageId: 1, expression: '() => 1' }
+      const result = served.validate!(payload)
+
+      expect(result.success).toBe(true)
+      expect(result.value).toEqual(payload)
+    })
+
+    test('preserves long multi-line function scripts byte-for-byte', () => {
+      const evaluateScriptSchema = {
+        type: 'object',
+        properties: {
+          pageId: { type: 'number' },
+          function: { type: 'string' },
+        },
+        required: ['pageId'],
+      }
+      const served = asSchema(
+        serveInputSchema(evaluateScriptSchema) as never,
+      ) as {
+        validate?: (value: unknown) => { success: boolean; value?: unknown }
+      }
+
+      const script =
+        '() => {\n' +
+        Array.from(
+          { length: 20 },
+          (_, index) => `  const v${index} = ${index}`,
+        ).join('\n') +
+        '\n  return 20\n}'
+      const payload = { pageId: 1, function: script }
+      const result = served.validate!(payload)
+
+      expect(result.success).toBe(true)
+      expect(result.value).toEqual(payload)
+      if (result.success) {
+        expect((result.value as { function: string }).function).toBe(script)
+      }
+    })
+
+    // NOTE: `warnedUnknownParameters` in serve-input-schema.ts is a
+    // module-level Set that lives for the whole process. Any future test
+    // asserting warning counts must use a unique tool name (this test uses
+    // `..._logging_test`) or it will silently observe zero warnings.
+    test('logs undeclared parameters once by name and never logs their values', () => {
+      const warnings: Array<{
+        context: Record<string, unknown>
+        message: string
+      }> = []
+      const logger = {
+        warn: (context: Record<string, unknown>, message: string) => {
+          warnings.push({ context, message })
+        },
+      } as never
+      const schema = {
+        type: 'object',
+        properties: {
+          pageId: { type: 'number' },
+          function: { type: 'string' },
+        },
+        required: ['pageId'],
+        additionalProperties: false,
+      }
+      const served = asSchema(
+        serveInputSchema(schema, {
+          name: 'chrome-devtools__evaluate_script_logging_test',
+          logger,
+        }) as never,
+      ) as {
+        validate?: (value: unknown) => { success: boolean; value?: unknown }
+      }
+
+      const payload = {
+        pageId: 1,
+        expression: '() => { const secretValue = 1; return secretValue }',
+      }
+      const first = served.validate!(payload)
+      const second = served.validate!(payload)
+
+      expect(first.success).toBe(true)
+      expect(second.success).toBe(true)
+      expect(first.value).toEqual(payload)
+      const unknownParameterWarnings = warnings.filter(
+        (warning) => warning.context.parameter === 'expression',
+      )
+      expect(unknownParameterWarnings).toHaveLength(1)
+      expect(unknownParameterWarnings[0]?.message).toContain(
+        '[anybuff-mcp] unknown-parameter',
+      )
+      expect(unknownParameterWarnings[0]?.message).toContain('expression')
+      // Names and byte counts only — the script value never reaches the log.
+      expect(JSON.stringify(unknownParameterWarnings)).not.toContain(
+        'secretValue',
+      )
+    })
+
+    test('AI SDK parseToolCall keeps undeclared keys in the executed tool input', async () => {
+      // Locks the integration point the v3.42 fix depends on: AI SDK's
+      // parseToolCall adopts the value returned by `validate` as the
+      // tool-call input. Imported from 'ai/internal' on purpose — if an `ai`
+      // upgrade moves parseToolCall or changes which value it adopts, this
+      // test must fail loudly instead of letting the incident regress
+      // silently.
+      const evaluateScriptSchema = {
+        type: 'object',
+        properties: {
+          pageId: { type: 'number' },
+          function: { type: 'string' },
+          sourcePath: { type: 'string' },
+        },
+        required: ['pageId'],
+        additionalProperties: false,
+      }
+      const served = serveInputSchema(evaluateScriptSchema, {
+        name: 'chrome-devtools__evaluate_script_e2e',
+        logger: { warn: () => {} } as never,
+      })
+      const tools: ToolSet = {
+        'chrome-devtools__evaluate_script_e2e': {
+          inputSchema: served as never,
+        },
+      }
+
+      const script = `() => {
+  const value = 41
+  return value + 1
+}`
+      const parsed = await parseToolCall({
+        toolCall: {
+          type: 'tool-call',
+          toolCallId: 'call-evaluate-script-e2e',
+          toolName: 'chrome-devtools__evaluate_script_e2e',
+          input: JSON.stringify({
+            pageId: 1,
+            expression: script,
+            waitForStableDom: false,
+          }),
+        },
+        tools,
+        repairToolCall: undefined,
+        instructions: undefined,
+        messages: [],
+      })
+
+      expect(parsed.type).toBe('tool-call')
+      expect(parsed.toolName).toBe('chrome-devtools__evaluate_script_e2e')
+      expect('invalid' in parsed).toBe(false)
+      expect(parsed.input).toEqual({
+        pageId: 1,
+        expression: script,
+        waitForStableDom: false,
+      })
+
+      // A wrong-typed declared parameter must still be rejected, proving the
+      // validation gate is live — otherwise a passthrough/fail-open schema
+      // would make the assertion above pass vacuously.
+      const rejected = await parseToolCall({
+        toolCall: {
+          type: 'tool-call',
+          toolCallId: 'call-evaluate-script-e2e-invalid',
+          toolName: 'chrome-devtools__evaluate_script_e2e',
+          input: JSON.stringify({ pageId: '1' }),
+        },
+        tools,
+        repairToolCall: undefined,
+        instructions: undefined,
+        messages: [],
+      })
+      expect('invalid' in rejected).toBe(true)
     })
 
     test('a broken JSON Schema degrades that tool only', async () => {
