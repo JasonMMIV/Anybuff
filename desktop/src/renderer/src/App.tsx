@@ -341,6 +341,13 @@ function onSystemThemeChange(callback: () => void): () => void {
  *            per press, so a buggy double-push can never tear down two
  *            layers at once.
  *
+ * When every overlay is closed, an ANDROID-ONLY floor layer remains: a
+ * conversation page absorbs the press by switching to the New Task page
+ * (the same view the sidebar's New Task button opens, seeded with the
+ * conversation's project — the last opened one). Only the New Task page
+ * itself leaves the press unconsumed, so back there keeps the system
+ * default: dismiss the keyboard, otherwise exit the app.
+ *
  * The overlay list below is ordered by visual stacking (z-order). The
  * layered modals deliberately repeat (diagnostics z-index 200 layers OVER
  * the settings modal at 100; the agent wizard replaces settings but closes
@@ -3788,11 +3795,22 @@ export default function App() {
     // Topbar project dropdown (z=200) — transient menu, same tier as the
     // context menus above. The titlebar File/Edit menus are desktop-only
     // (is-webview CSS hides the titlebar) so they need no layer.
-    { open: projectMenuOpen, close: () => (setProjectMenuOpen(false), true) }
+    { open: projectMenuOpen, close: () => (setProjectMenuOpen(false), true) },
+    // Floor of the stack (Android only): with every overlay closed, a
+    // conversation page absorbs the press by switching to the New Task page
+    // — the same view the sidebar's New Task button opens, seeded with the
+    // conversation's project (the last opened one; newTab falls back to the
+    // remembered default). The run keeps going in the background (ADR-38)
+    // and its approval / ask-user prompts stay attached to the conversation
+    // (hidden on the New Task page, like after tapping New Task). On the
+    // New Task page itself this layer is closed, so back there falls through
+    // to the system default (dismiss keyboard / exit home) — the exit point.
+    { open: isAndroidShell && Boolean(activeTabTaskId), close: () => (newTab(), true) }
     // Deliberately NOT on the back stack: the approval / ask-user banners are
     // blocking prompts (not pages) — hiding them would only orphan the run's
-    // pending question. Back with nothing else open falls through to the
-    // system default (dismiss keyboard / exit home), and the run survives.
+    // pending question. Back on the New Task page (nothing else open) falls
+    // through to the system default (dismiss keyboard / exit home), and the
+    // run survives.
   ]
 
   useEffect(() => {
