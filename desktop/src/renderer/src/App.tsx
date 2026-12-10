@@ -11,6 +11,12 @@ import ChatNav, { type ChatNavHandle } from './components/ChatNav'
 import ReviewScopePanel from './components/ReviewScopePanel'
 import CompactConfirmModal from './components/CompactConfirmModal'
 import ExportConversationModal from './components/ExportConversationModal'
+import MoveConversationModal from './components/MoveConversationModal'
+import {
+  moveTaskBetweenProjects,
+  retargetQueuedCwd,
+  retargetTabProjectPath
+} from './utils/move-conversation'
 import DiagnosticsModal from './components/DiagnosticsModal'
 import RunElapsed from './components/RunElapsed'
 import {
@@ -697,6 +703,8 @@ export default function App() {
   /** Manual /compact: the confirmation modal owns the send, not the composer. */
   const [compactConfirmOpen, setCompactConfirmOpen] = useState(false)
   const [exportRequest, setExportRequest] = useState<{ project: ProjectRecord; task: TaskRecord } | null>(null)
+  /** Sidebar Move: pending conversation + its target-project picker. */
+  const [moveRequest, setMoveRequest] = useState<{ project: ProjectRecord; task: TaskRecord } | null>(null)
   const [interviewArmed, setInterviewArmed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [followupsByTask, setFollowupsByTask] = useState<Record<string, FollowupItem[]>>({})
@@ -3797,6 +3805,7 @@ export default function App() {
     { open: reviewScopeOpen, close: () => (setReviewScopeOpen(false), true) },
     { open: compactConfirmOpen, close: () => (setCompactConfirmOpen(false), true) },
     { open: exportRequest !== null, close: () => (setExportRequest(null), true) },
+    { open: moveRequest !== null, close: () => (setMoveRequest(null), true) },
     { open: pendingRevert !== null, close: () => (setPendingRevert(null), true) },
     { open: previewFile !== null, close: () => (setPreviewFile(null), true) },
     { open: editMenu !== null, close: () => (setEditMenu(null), true) },
@@ -4759,6 +4768,65 @@ export default function App() {
     [closeWorkspaceTab, historyTask, newTask]
   )
 
+  /** Sidebar → open the Move target picker; the host re-homes the task after a pick. */
+  const onMoveTask = useCallback((project: ProjectRecord, task: TaskRecord) => {
+    setMoveRequest({ project, task })
+  }, [])
+
+  /**
+   * Move a conversation to another project (sidebar Move). Transcript and
+   * run-state files are keyed by task id, so the host only re-homes the sidebar
+   * record; a parked prompt and an open tab follow it, and the next turn runs
+   * in the destination project's folder.
+   */
+  const performMoveTask = useCallback(
+    async (project: ProjectRecord, task: TaskRecord, targetPath: string) => {
+      if (!targetPath || targetPath === project.path) return
+      let hostResult: { task?: TaskRecord; project?: ProjectRecord } | null = null
+      if (!isPreview) {
+        const res = (await window.AnyBuff.moveTask({ taskId: task.id, projectPath: targetPath })) as {
+          ok: boolean
+          error?: string
+          task?: TaskRecord
+          project?: ProjectRecord
+        }
+        if (!res?.ok) {
+          setNotice(res?.error ?? 'Failed to move the conversation.')
+          return
+        }
+        hostResult = res
+      }
+      // Mirror the host's re-home optimistically and carry every binding of
+      // this conversation along: its open tab's project and any parked
+      // prompt's cwd (they dispatch by cwd). The host path uses the functional
+      // updater so a concurrently-landed refreshProjects() is merged instead of
+      // overwritten by a stale snapshot; the browser demo (no host, no
+      // background refreshes) uses its computed list directly.
+      const localList = isPreview
+        ? moveTaskBetweenProjects(projectsRef.current, task.id, targetPath)
+        : null
+      setProjects((prev) => localList ?? moveTaskBetweenProjects(prev, task.id, targetPath))
+      setWorkspaceTabs((prev) => retargetTabProjectPath(prev, task.id, targetPath))
+      setQueuedMessages((prev) => retargetQueuedCwd(prev, task.id, targetPath))
+      // Re-attach from the host's authoritative records — the response already
+      // carries the destination project with the moved task — so the active
+      // tab never depends on the optimistic mirror.
+      const targetProject =
+        hostResult?.project ?? localList?.find((p) => p.path === targetPath)
+      const targetTask =
+        hostResult?.task ?? targetProject?.tasks.find((t) => t.id === task.id)
+      // On screen? Re-attach under the new project so the current cwd (and the
+      // next run) follows the move. `onOpenProject` clears the notice, so it
+      // must be set AFTER this await.
+      const openTab = workspaceTabsRef.current.find((t) => t.taskId === task.id)
+      if (openTab && openTab.id === activeTabIdRef.current && targetProject && targetTask) {
+        await openTaskInTab(targetProject, targetTask)
+      }
+      setNotice(`Moved conversation to ${targetProject?.name ?? targetPath}`)
+    },
+    [isPreview, openTaskInTab]
+  )
+
   /** Sidebar → open the export options dialog; the file is written after confirmation. */
   const onExportTask = useCallback((project: ProjectRecord, task: TaskRecord) => {
     setExportRequest({ project, task })
@@ -5610,6 +5678,19 @@ export default function App() {
                 }}
               />
             )}
+            {moveRequest && (
+              <MoveConversationModal
+                task={moveRequest.task}
+                currentProjectPath={moveRequest.project.path}
+                projects={projects}
+                onCancel={() => setMoveRequest(null)}
+                onMove={(targetPath) => {
+                  const request = moveRequest
+                  setMoveRequest(null)
+                  void performMoveTask(request.project, request.task, targetPath)
+                }}
+              />
+            )}
             <Sidebar
               open={leftOpen}
               onClose={() => setLeftOpen(false)}
@@ -5626,6 +5707,7 @@ export default function App() {
               onOpenTask={(p, t) => void openTaskInTab(p, t)}
               onRenameTask={onRenameTask}
               onExportTask={onExportTask}
+              onMoveTask={onMoveTask}
               onDeleteTask={onDeleteTask}
               onRemoveProject={onRemoveProject}
               onSettings={() => setShowSettings(true)}

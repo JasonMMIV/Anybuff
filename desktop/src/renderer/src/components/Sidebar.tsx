@@ -5,6 +5,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
+  MoveIcon,
   NotePenIcon,
   PlusIcon,
   SearchIcon,
@@ -59,8 +60,10 @@ interface SidebarProps {
   onNewProject: () => void
   onOpenTask: (project: ProjectRecord, task: TaskRecord) => void
   onRenameTask?: (project: ProjectRecord, task: TaskRecord, newPrompt: string) => void
-  /** #8 對話匯出（選單順序 Rename → Export → Delete）：把整段對話匯出成 Markdown 檔。 */
+  /** #8 對話匯出（選單順序 Rename → Export → Move → Delete）：把整段對話匯出成 Markdown 檔。 */
   onExportTask?: (project: ProjectRecord, task: TaskRecord) => void
+  /** Sidebar Move: re-home this conversation in another project (menu sits below Export). */
+  onMoveTask?: (project: ProjectRecord, task: TaskRecord) => void
   onDeleteTask?: (project: ProjectRecord, task: TaskRecord) => void
   onRemoveProject?: (project: ProjectRecord) => void
   onSettings: () => void
@@ -345,7 +348,7 @@ export default function Sidebar(props: SidebarProps) {
                           e.preventDefault()
                           e.stopPropagation()
                           const menuWidth = 130
-                          const menuHeight = 110
+                          const menuHeight = 150
                           const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8)
                           const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8)
                           setContextMenu({ x, y, project: p, task: t })
@@ -365,7 +368,7 @@ export default function Sidebar(props: SidebarProps) {
                             e.stopPropagation()
                             const rect = e.currentTarget.getBoundingClientRect()
                             const menuWidth = 130
-                            const menuHeight = 110
+                            const menuHeight = 150
                             const x = Math.min(rect.right, window.innerWidth - menuWidth - 8)
                             const y = Math.min(rect.bottom + 4, window.innerHeight - menuHeight - 8)
                             setContextMenu({ x, y, project: p, task: t })
@@ -432,6 +435,19 @@ export default function Sidebar(props: SidebarProps) {
           >
             <DownloadIcon size={14} />
             <span>Export</span>
+          </button>
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={(e) => {
+              e.stopPropagation()
+              const { project, task } = contextMenu
+              setContextMenu(null)
+              props.onMoveTask?.(project, task)
+            }}
+          >
+            <MoveIcon size={14} />
+            <span>Move</span>
           </button>
           <button
             type="button"

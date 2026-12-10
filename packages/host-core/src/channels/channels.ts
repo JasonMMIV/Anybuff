@@ -37,6 +37,8 @@ export const CHANNELS = [
   'trimTaskLastTurn',
   // Conversation fork (branch): copy the transcript up to a message into a new task
   'forkTask',
+  // Sidebar Move: re-home a conversation in another project
+  'moveTask',
   'searchHistory',
   // Runs
   'runPrompt',

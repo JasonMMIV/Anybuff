@@ -16,6 +16,7 @@ import {
   getTaskSelection,
   updateTaskSelection,
   findTaskRecord,
+  moveTaskToProject,
   type TaskSelection,
 } from '../settings/settings'
 import {
@@ -24,6 +25,7 @@ import {
   dropSession,
   forkSession,
   trimLastTurn,
+  updateSessionCwd,
 } from '../sessions/session-store'
 import { getAppSettings } from '../settings/settings'
 import { AGENT_ID_FOR_MODE, resolveRoutedModelForRun } from '../run/start-run'
@@ -176,6 +178,25 @@ export function forkTask(payload: {
     taskId: result.taskId,
     ...(forked ? { task: forked.task, project: forked.project } : {}),
   }
+}
+
+/**
+ * AnyBuff:moveTask — sidebar Move: re-home a conversation in another project.
+ * Transcript/run-state files stay keyed by task id, so only project metadata
+ * and the in-memory session's cwd change; the next turn runs in the
+ * destination project's folder.
+ */
+export function moveTask(payload: { taskId: string; projectPath: string }): unknown {
+  if (!payload?.taskId || !payload?.projectPath) {
+    return { ok: false, error: 'Invalid payload' }
+  }
+  if (isTaskRunning(payload.taskId)) {
+    return { ok: false, error: 'Stop the running task before moving it.' }
+  }
+  const result = moveTaskToProject(payload.taskId, payload.projectPath)
+  if (!result.ok) return result
+  updateSessionCwd(payload.taskId, result.project.path)
+  return { ok: true, task: result.task, project: result.project }
 }
 
 /** AnyBuff:searchHistory */

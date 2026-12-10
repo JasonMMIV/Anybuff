@@ -194,6 +194,18 @@ export function ForkIcon(props: IconProps) {
   )
 }
 
+/** Move — re-home this conversation in another project. */
+export function MoveIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+      <path d="M8 12h8" />
+      <path d="m13 9 3 3-3 3" />
+    </svg>
+  )
+}
+
 export function DownloadIcon(props: IconProps) {
   const b = base(props)
   return (

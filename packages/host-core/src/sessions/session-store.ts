@@ -444,6 +444,12 @@ export function getSession(taskId: string): SessionEntry | undefined {
   return sessions.get(taskId)
 }
 
+/** Re-home an in-memory session after its conversation moves to another project. */
+export function updateSessionCwd(taskId: string, cwd: string): void {
+  const entry = sessions.get(taskId)
+  if (entry) entry.cwd = cwd
+}
+
 /** Mark the session running and add it to the active-run set. */
 export function markRunning(taskId: string): void {
   const entry = sessions.get(taskId)

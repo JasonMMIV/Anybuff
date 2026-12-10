@@ -633,6 +633,7 @@ export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
     trimTaskLastTurn: (payload: { taskId: string; userText: string }) => call('trimTaskLastTurn', payload),
     forkTask: (payload: { taskId: string; messageIndex: number; anchorText?: string }) =>
       call('forkTask', payload),
+    moveTask: (payload: { taskId: string; projectPath: string }) => call('moveTask', payload),
     searchHistory: (query: string) => call('searchHistory', query),
     runPrompt: (payload: {
       cwd: string

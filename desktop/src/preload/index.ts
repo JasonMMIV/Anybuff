@@ -180,6 +180,10 @@ const api = {
    *  `!command` rows the host never persists). */
   forkTask: (payload: { taskId: string; messageIndex: number; anchorText?: string }) =>
     ipcRenderer.invoke('AnyBuff:forkTask', payload),
+  /** Sidebar Move: re-home a conversation in another project (metadata only —
+   *  transcript/run-state files stay keyed by task id). */
+  moveTask: (payload: { taskId: string; projectPath: string }) =>
+    ipcRenderer.invoke('AnyBuff:moveTask', payload),
   searchHistory: (query: string) => ipcRenderer.invoke('AnyBuff:searchHistory', query),
   runPrompt: (payload: {
     cwd: string

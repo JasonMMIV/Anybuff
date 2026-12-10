@@ -1904,6 +1904,53 @@ export function renameTask(taskId: string, newPrompt: string): boolean {
   return found
 }
 
+export type MoveTaskResult =
+  | { ok: true; project: ProjectRecord; task: TaskRecord }
+  | { ok: false; error: string }
+
+/**
+ * Move a task record to another project (sidebar → Move).
+ *
+ * A conversation is stored per project only as metadata: transcript, run-state
+ * and checkpoint files live in `tasks/<taskId>.json`, keyed by task id. A move
+ * therefore rewrites no files — it re-homes the record and bumps it to the top
+ * of the destination list. The destination project must already exist (the
+ * renderer can only offer known projects), and an already-homed task is a
+ * no-op success so a double click can never duplicate the record.
+ */
+export function moveTaskToProject(taskId: string, projectPath: string): MoveTaskResult {
+  if (!isValidTaskId(taskId) || !projectPath) return { ok: false, error: 'Invalid task or project' }
+  const s = loadSettings()
+  s.projects = s.projects ?? []
+  const destination = s.projects.find((p) => p.path === projectPath)
+  if (!destination) return { ok: false, error: 'Project not found' }
+
+  // Already there: a true no-op — a double click must never re-stamp the
+  // conversation or re-order the project list.
+  const homed = destination.tasks.find((t) => t.id === taskId)
+  if (homed) return { ok: true, project: destination, task: homed }
+
+  // Manual scan over the already-loaded snapshot (findTaskRecord would re-read
+  // the settings file we just parsed).
+  let task: TaskRecord | undefined
+  for (const project of s.projects) {
+    const index = project.tasks.findIndex((t) => t.id === taskId)
+    if (index < 0) continue
+    task = project.tasks[index]
+    project.tasks.splice(index, 1)
+    break
+  }
+  if (!task) return { ok: false, error: 'Conversation not found' }
+
+  task.updatedAt = Date.now()
+  destination.tasks.unshift(task)
+  // Most-recently-used ordering: the project that just received the
+  // conversation moves to the front (mirrors ensureProjectTask).
+  s.projects = [destination, ...s.projects.filter((p) => p.path !== projectPath)]
+  saveSettings(s)
+  return { ok: true, project: destination, task }
+}
+
 /** Allocate a fresh task id (same shape ensureProjectTask mints inline). */
 export function makeTaskId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
