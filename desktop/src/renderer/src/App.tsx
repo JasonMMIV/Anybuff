@@ -808,6 +808,11 @@ export default function App() {
   runningTaskIdsRef.current = runningTaskIds
   const projectsRef = useRef(projects)
   projectsRef.current = projects
+  // Mirror for stable callbacks: the fork anchor text must be read at click
+  // time without making `forkFromMessage` depend on (and re-create for) every
+  // streaming delta.
+  const chatItemsRef = useRef(chatItems)
+  chatItemsRef.current = chatItems
   const cwdRef = useRef(cwd)
   cwdRef.current = cwd
   const lastProjectPathRef = useRef<string | null>(lastProjectPath)
@@ -4518,6 +4523,50 @@ export default function App() {
     [discardTabDraft, isActiveTabPristine, isAndroidShell, onOpenTask]
   )
 
+  /**
+   * Branch the visible conversation at a message (footer Fork button): the host
+   * clones the transcript + its SDK context into a new task; we refresh the
+   * sidebar and open that task in a new tab, like OmniChat's conversation fork.
+   */
+  const forkFromMessage = useCallback(
+    async (messageIndex: number) => {
+      const sourceTaskId = activeViewTaskId
+      if (!sourceTaskId) return
+      // The renderer timeline can hold ephemeral rows the host never persists
+      // (`!command` echoes) — send the clicked bubble's text as the anchor so
+      // the host can re-resolve the row if the index drifted.
+      const clicked = chatItemsRef.current[messageIndex]
+      const anchorText = clicked && clicked.kind === 'assistant' ? clicked.text : undefined
+      try {
+        const res = (await window.AnyBuff.forkTask({ taskId: sourceTaskId, messageIndex, anchorText })) as {
+          ok: boolean
+          taskId?: string
+          task?: TaskRecord
+          project?: ProjectRecord
+          error?: string
+        }
+        if (!res.ok || !res.taskId) {
+          setNotice(res.error ?? 'Could not fork this conversation')
+          return
+        }
+        const listed = (await window.AnyBuff.listProjects()) as ProjectRecord[]
+        setProjects(listed)
+        const project =
+          listed.find((p) => p.tasks.some((t) => t.id === res.taskId)) ?? res.project
+        const task = project?.tasks.find((t) => t.id === res.taskId) ?? res.task
+        if (!project || !task) {
+          setNotice('Fork created — open it from the sidebar')
+          return
+        }
+        await openTaskInTab(project, task)
+        setNotice('Fork created')
+      } catch (err) {
+        setNotice(`Fork failed: ${String(err)}`)
+      }
+    },
+    [activeViewTaskId, openTaskInTab]
+  )
+
   /** Close a tab (run, if any, keeps going; its task stays in the sidebar). */
   const closeWorkspaceTab = useCallback(
     (tabId: string) => {
@@ -5838,6 +5887,12 @@ export default function App() {
                               model={node.model}
                               streaming={node.streaming}
                               isFinal={node.isFinal && !node.streaming}
+                              onFork={
+                                !isPreview && activeViewTaskId && !viewRunning
+                                  ? forkFromMessage
+                                  : undefined
+                              }
+                              messageIndex={node.index}
                             />
                           </div>
                         )

@@ -175,6 +175,11 @@ const api = {
   /** Revert support: drop the last user turn from transcript + run state, keeping earlier context. */
   trimTaskLastTurn: (payload: { taskId: string; userText: string }) =>
     ipcRenderer.invoke('AnyBuff:trimTaskLastTurn', payload),
+  /** Fork/branch: copy every message up to `messageIndex` into a new task.
+   *  `anchorText` re-resolves the row when the renderer list drifted (ephemeral
+   *  `!command` rows the host never persists). */
+  forkTask: (payload: { taskId: string; messageIndex: number; anchorText?: string }) =>
+    ipcRenderer.invoke('AnyBuff:forkTask', payload),
   searchHistory: (query: string) => ipcRenderer.invoke('AnyBuff:searchHistory', query),
   runPrompt: (payload: {
     cwd: string

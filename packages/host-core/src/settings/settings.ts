@@ -1904,6 +1904,24 @@ export function renameTask(taskId: string, newPrompt: string): boolean {
   return found
 }
 
+/** Allocate a fresh task id (same shape ensureProjectTask mints inline). */
+export function makeTaskId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+/** Locate the project + task record owning a task id (read-only, no migration). */
+export function findTaskRecord(
+  taskId: string
+): { project: ProjectRecord; task: TaskRecord } | null {
+  if (!isValidTaskId(taskId)) return null
+  const s = loadSettings()
+  for (const project of s.projects ?? []) {
+    const task = project.tasks.find((item) => item.id === taskId)
+    if (task) return { project, task }
+  }
+  return null
+}
+
 /**
  * Create a task record for a conversation, or return the existing one when
  * called with an id that already exists (one record per conversation, not per message).
@@ -1925,7 +1943,7 @@ export function ensureProjectTask(cwd: string, title: string, taskId?: string): 
       if (existing) return existing
     }
   }
-  const task: TaskRecord = { id: taskId || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, prompt: title.slice(0, 300), createdAt: Date.now() }
+  const task: TaskRecord = { id: taskId || makeTaskId(), prompt: title.slice(0, 300), createdAt: Date.now() }
   project.tasks.unshift(task)
   if (project.tasks.length > 100) project.tasks = project.tasks.slice(0, 100)
   saveSettings(s)

@@ -31,6 +31,7 @@ import {
   renameTask,
   removeProject,
   trimTaskLastTurn,
+  forkTask,
   searchHistory,
 } from './handlers-projects'
 import { runPrompt, sendNowChannel, abortRunChannel, approvalResponse, respondAskUserChannel } from './handlers-runs'
@@ -80,6 +81,7 @@ const registry: Record<string, Handler> = {
   renameTask,
   removeProject,
   trimTaskLastTurn,
+  forkTask,
   searchHistory,
   // Runs
   runPrompt,

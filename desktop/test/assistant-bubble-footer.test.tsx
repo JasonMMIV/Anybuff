@@ -98,4 +98,64 @@ describe('AssistantBubble footer', () => {
     expect(html).toContain('msg-time')
     expect(html).not.toContain('msg-model')
   })
+
+  test('the final message offers Fork right of Copy', () => {
+    const html = renderToStaticMarkup(
+      <AssistantBubble
+        text="Done."
+        streaming={false}
+        ts={TS}
+        isFinal
+        onFork={() => {}}
+        messageIndex={4}
+      />,
+    )
+
+    expect(html).toContain('title="Copy"')
+    expect(html).toContain('title="Fork conversation from here"')
+    expect(html.indexOf('title="Copy"')).toBeLessThan(
+      html.indexOf('title="Fork conversation from here"'),
+    )
+  })
+
+  test('fork is hidden without a handler, an index, or on transitional messages', () => {
+    const noHandler = renderToStaticMarkup(
+      <AssistantBubble text="Done." streaming={false} ts={TS} isFinal messageIndex={4} />,
+    )
+    expect(noHandler).not.toContain('Fork conversation from here')
+
+    const noIndex = renderToStaticMarkup(
+      <AssistantBubble text="Done." streaming={false} ts={TS} isFinal onFork={() => {}} />,
+    )
+    expect(noIndex).not.toContain('Fork conversation from here')
+
+    const transitional = renderToStaticMarkup(
+      <AssistantBubble
+        text="Let me read the file first."
+        streaming={false}
+        ts={TS}
+        isFinal={false}
+        onFork={() => {}}
+        messageIndex={2}
+      />,
+    )
+    expect(transitional).not.toContain('Fork conversation from here')
+  })
+
+  test('plan-only answers can fork even though they have no copy button', () => {
+    const html = renderToStaticMarkup(
+      <AssistantBubble
+        text="<PLAN>Do the thing</PLAN>"
+        streaming={false}
+        ts={TS}
+        isFinal
+        onFork={() => {}}
+        messageIndex={1}
+      />,
+    )
+
+    expect(html).toContain('msg-footer')
+    expect(html).not.toContain('title="Copy"')
+    expect(html).toContain('title="Fork conversation from here"')
+  })
 })

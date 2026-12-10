@@ -180,6 +180,20 @@ export function CopyIcon(props: IconProps) {
   )
 }
 
+/** Git fork / branch — branch this conversation from a message. */
+export function ForkIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="18" r="3" />
+      <circle cx="6" cy="6" r="3" />
+      <circle cx="18" cy="6" r="3" />
+      <path d="M6 9v1a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9" />
+      <path d="M12 12v3" />
+    </svg>
+  )
+}
+
 export function DownloadIcon(props: IconProps) {
   const b = base(props)
   return (

@@ -10,6 +10,7 @@ import {
   EditIcon,
   FileIcon,
   FolderIcon,
+  ForkIcon,
   GaugeIcon,
   GlobeIcon,
   LayersIcon,
@@ -669,7 +670,9 @@ export const AssistantBubble = memo(function AssistantBubble({
   streaming,
   ts,
   model,
-  isFinal = true
+  isFinal = true,
+  onFork,
+  messageIndex
 }: {
   text: string
   /** 過程收闔: the timeline builder (utils/chat-groups) already lifted the reasoning
@@ -684,6 +687,11 @@ export const AssistantBubble = memo(function AssistantBubble({
    *  transitional narration between tool calls renders neither
    *  (chat-groups marks it via BodyNode.isFinal). */
   isFinal?: boolean
+  /** Branch action (footer, right of Copy): fork the conversation at this
+   *  timeline index. Omit the handler to hide the button (drafts, previews). */
+  onFork?: (messageIndex: number) => void
+  /** Source transcript index of this bubble (see BodyNode.index). */
+  messageIndex?: number
 }) {
   // Regex-extract  thinking blocks once per text — not once per parent render.
   const extracted = useMemo(() => extractThinkTags(text), [text])
@@ -692,10 +700,13 @@ export const AssistantBubble = memo(function AssistantBubble({
   const mainText = planExtracted.text
   const plan = planProp ?? planExtracted.plan
   const showCopy = isFinal && Boolean(mainText.trim())
+  // Fork needs both a host-side handler and this bubble's transcript index.
+  // Plan-only answers fork too — the timeline still ends at this turn.
+  const showFork = isFinal && Boolean(onFork) && typeof messageIndex === 'number'
   // Transitional messages get no footer at all — the date/time belongs to the
   // final answer just like the copy button.
   const showFooter =
-    isFinal && (Boolean(mainText.trim()) || Boolean(plan && ts))
+    isFinal && (Boolean(mainText.trim()) || Boolean(plan && ts) || showFork)
 
   return (
     <div className="msg-row assistant">
@@ -721,6 +732,16 @@ export const AssistantBubble = memo(function AssistantBubble({
               {showCopy && (
                 <button className="mini-btn" title="Copy" onClick={() => copyText(mainText)}>
                   <CopyIcon size={12} />
+                </button>
+              )}
+              {showFork && (
+                <button
+                  className="mini-btn"
+                  title="Fork conversation from here"
+                  aria-label="Fork conversation from here"
+                  onClick={() => onFork?.(messageIndex as number)}
+                >
+                  <ForkIcon size={12} />
                 </button>
               )}
             </span>

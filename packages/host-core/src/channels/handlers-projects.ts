@@ -15,12 +15,14 @@ import {
   touchProject as touchProjectFn,
   getTaskSelection,
   updateTaskSelection,
+  findTaskRecord,
   type TaskSelection,
 } from '../settings/settings'
 import {
   getSessionSnapshot,
   isTaskRunning,
   dropSession,
+  forkSession,
   trimLastTurn,
 } from '../sessions/session-store'
 import { getAppSettings } from '../settings/settings'
@@ -148,6 +150,32 @@ export function trimTaskLastTurn(payload: { taskId: string; userText: string }):
   if (isTaskRunning(payload.taskId)) return { ok: false, error: 'Stop the running task first.' }
   const ok = trimLastTurn(payload.taskId, payload.userText)
   return ok ? { ok: true } : { ok: false, error: 'Original turn not found in this conversation.' }
+}
+
+/**
+ * AnyBuff:forkTask — branch a conversation: copy every message up to (and
+ * including) `messageIndex` into a new task under the same project. Returns the
+ * new task + project so the renderer can open its tab immediately.
+ */
+export function forkTask(payload: {
+  taskId: string
+  messageIndex: number
+  anchorText?: string
+}): unknown {
+  if (!payload?.taskId || typeof payload.messageIndex !== 'number') {
+    return { ok: false, error: 'Invalid payload' }
+  }
+  if (isTaskRunning(payload.taskId)) {
+    return { ok: false, error: 'Stop the running task before forking it.' }
+  }
+  const result = forkSession(payload.taskId, payload.messageIndex, payload.anchorText)
+  if (!result.ok) return result
+  const forked = findTaskRecord(result.taskId)
+  return {
+    ok: true,
+    taskId: result.taskId,
+    ...(forked ? { task: forked.task, project: forked.project } : {}),
+  }
 }
 
 /** AnyBuff:searchHistory */

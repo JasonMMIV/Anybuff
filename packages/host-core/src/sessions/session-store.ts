@@ -2,12 +2,15 @@ import type { FileChange, TaskMessage } from '../settings/settings'
 import {
   deleteTaskCheckpoint,
   ensureProjectTask,
+  findTaskRecord,
   getRecoveryFileInfo,
   loadTaskCheckpoint,
   loadTaskRunState,
   loadTaskTranscript,
+  makeTaskId,
   saveTaskRunState,
-  saveTaskTranscript
+  saveTaskTranscript,
+  updateTaskSelection
 } from '../settings/settings'
 import {
   COMPACT_SKIPPED_ACTION,
@@ -655,6 +658,231 @@ export function trimLastTurn(taskId: string, userText: string): boolean {
 
   persistNow(entry)
   return true
+}
+
+/* ─── Conversation forking ─── */
+
+/** `Foo` → `Foo (fork)`; `Foo (fork)` → `Foo (fork 2)`; `Foo (fork 2)` → `Foo (fork 3)`. */
+export function forkTaskTitle(base: string): string {
+  const title = (typeof base === 'string' && base.trim()) || 'Conversation'
+  const match = /^(.*) \(fork(?: (\d+))?\)$/.exec(title)
+  const next = match
+    ? `${match[1]} (fork ${match[2] ? Number(match[2]) + 1 : 2})`
+    : `${title} (fork)`
+  return next.slice(0, 300)
+}
+
+/** History message shape the fork only needs to read (role + content). */
+type HistoryMessage = { role?: unknown; content?: unknown } | null
+
+function isUserHistoryMessage(
+  message: HistoryMessage
+): message is { role: 'user'; content?: unknown } {
+  return Boolean(message && message.role === 'user')
+}
+
+/**
+ * Truncate a saved SDK run state at the forked turn so the new conversation
+ * continues with the same context instead of starting blank.
+ *
+ * The transcript and the SDK history share the same user prompts in order
+ * (steering echoes included). Prompts are matched FORWARD, in order: the SDK
+ * history also carries rows the transcript never shows (injected instructions,
+ * compaction summaries), so extra history prompts are skipped rather than
+ * shifting the map. Forward matching also keeps repeated prompts ("continue"
+ * twice) on the right turn — a backwards text search would pick the later one.
+ *
+ * Returns null when there is no usable run state (or the anchor is missing) —
+ * the caller then creates a transcript-only fork, exactly like a task that was
+ * never run.
+ */
+function truncateRunStateAtFork(
+  runState: unknown,
+  transcript: TaskMessage[],
+  forkEnd: number
+): unknown | null {
+  if (!runState || typeof runState !== 'object' || Array.isArray(runState)) return null
+  const rs = runState as Record<string, unknown>
+  const sessionState = rs.sessionState as Record<string, unknown> | undefined
+  const mainAgentState = sessionState?.mainAgentState as Record<string, unknown> | undefined
+  const history = mainAgentState?.messageHistory
+  if (!sessionState || !mainAgentState || !Array.isArray(history)) return null
+
+  // The fork's user prompts, in order (steering echoes included).
+  const prompts: string[] = []
+  for (let i = 0; i <= forkEnd; i += 1) {
+    const item = transcript[i]
+    if (item.kind === 'user' && typeof item.text === 'string' && item.text.trim()) {
+      prompts.push(item.text.trim().slice(0, 120))
+    }
+  }
+  if (prompts.length === 0) return null
+
+  let userIdx = -1
+  let cursor = 0
+  for (const needle of prompts) {
+    let hit = -1
+    for (; cursor < history.length; cursor += 1) {
+      const message = history[cursor] as HistoryMessage
+      if (isUserHistoryMessage(message) && messageText(message.content).includes(needle)) {
+        hit = cursor
+        break
+      }
+    }
+    if (hit < 0) break
+    userIdx = hit
+    cursor = hit + 1
+  }
+  if (userIdx < 0) {
+    // Fallback for prompts whose visible text is not embedded verbatim in the
+    // SDK message (attachment rewrites): anchor on the fork's last prompt.
+    const needle = prompts[prompts.length - 1]
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      const message = history[i] as HistoryMessage
+      if (isUserHistoryMessage(message) && messageText(message.content).includes(needle)) {
+        userIdx = i
+        break
+      }
+    }
+  }
+  if (userIdx < 0) return null
+
+  // The next user message starts the next turn: cut there, or keep the tail
+  // when the fork point is the conversation's last turn.
+  let cut = history.length
+  for (let i = userIdx + 1; i < history.length; i += 1) {
+    if (isUserHistoryMessage(history[i] as HistoryMessage)) {
+      cut = i
+      break
+    }
+  }
+
+  // contextTokenCount described the WHOLE source history; drop it and let the
+  // next step recount from the trimmed messages.
+  const trimmedMain: Record<string, unknown> = {
+    ...mainAgentState,
+    messageHistory: history.slice(0, cut)
+  }
+  delete trimmedMain.contextTokenCount
+  // stepsRemaining needs no reset: the SDK's runOnce defaults maxAgentSteps to
+  // MAX_AGENT_STEPS_DEFAULT before applyOverridesToSessionState, so every
+  // resumed run (the fork's first turn included) overwrites it.
+  return {
+    ...rs,
+    // A fork is never "interrupted": never inherit the source resume banner.
+    output: { type: 'lastMessage', value: [] },
+    // Its own trace stream — sharing the source's id would interleave branches.
+    traceSessionId: crypto.randomUUID(),
+    sessionState: { ...sessionState, mainAgentState: trimmedMain }
+  }
+}
+
+/** Compare the clicked bubble's text with a transcript assistant row. */
+function sameAssistantText(rowText: unknown, anchorText: string): boolean {
+  if (typeof rowText !== 'string') return false
+  const row = rowText.trim()
+  const anchor = anchorText.trim()
+  if (!row || !anchor) return false
+  if (row === anchor) return true
+  // Tolerate prefix drift (renderer-side truncation/parse differences) — but
+  // only for texts long enough that a shared prefix means something; a 2-char
+  // row would otherwise bind to any anchor that happens to start with it.
+  if (row.length < 12 || anchor.length < 12) return false
+  return row.startsWith(anchor.slice(0, 200)) || anchor.startsWith(row.slice(0, 200))
+}
+
+export type ForkSessionResult =
+  | { ok: true; taskId: string }
+  | { ok: false; error: string }
+
+/**
+ * Copy a conversation up to (and including) the clicked message into a new
+ * task under the same project — the AnyBuff equivalent of OmniChat's
+ * conversation fork.
+ *
+ * - `messageIndex` is the renderer timeline index. It is usually the persisted
+ *   transcript position 1:1, but the renderer also shows ephemeral rows the
+ *   host never stores (`!command` echoes, bash failures), so `anchorText` — the
+ *   clicked bubble's raw assistant text — is authoritative: the host prefers
+ *   the index and re-resolves by text when it drifted.
+ * - Only assistant rows can start a fork: those are the turns' final answers.
+ * - The transcript is deep-cloned through the clicked message plus the rows
+ *   that close the same turn (file-changes summary…), never the next user turn.
+ * - The SDK run state is truncated at that turn, so the fork keeps the model's
+ *   context and can continue as a real branch.
+ * - The source task's mode/model/reasoning selection is inherited.
+ */
+export function forkSession(
+  taskId: string,
+  messageIndex: number,
+  anchorText?: string
+): ForkSessionResult {
+  if (!Number.isInteger(messageIndex) || messageIndex < 0) {
+    return { ok: false, error: 'Invalid message index' }
+  }
+  const record = findTaskRecord(taskId)
+  if (!record) return { ok: false, error: 'Conversation not found' }
+  const entry = sessions.get(taskId)
+  const transcript = entry?.transcript ?? loadTaskTranscript(taskId)
+  if (!transcript) return { ok: false, error: 'Conversation not found' }
+
+  // Resolve the clicked row. A text mismatch means the renderer's list has
+  // drifted from the persisted transcript (ephemeral rows): scan backwards from
+  // the supplied index for the same assistant text.
+  let forkIndex = messageIndex
+  const anchor = typeof anchorText === 'string' ? anchorText.trim() : ''
+  const atIndex = transcript[messageIndex]
+  if (anchor && !(atIndex?.kind === 'assistant' && sameAssistantText(atIndex.text, anchor))) {
+    forkIndex = -1
+    for (let i = Math.min(messageIndex, transcript.length - 1); i >= 0; i -= 1) {
+      const item = transcript[i]
+      if (item.kind === 'assistant' && sameAssistantText(item.text, anchor)) {
+        forkIndex = i
+        break
+      }
+    }
+    if (forkIndex < 0) return { ok: false, error: 'Message not found in this conversation' }
+  }
+
+  const target = transcript[forkIndex]
+  if (!target) return { ok: false, error: 'Message not found in this conversation' }
+  if (target.kind !== 'assistant') {
+    return { ok: false, error: 'Only assistant messages can start a fork' }
+  }
+
+  // The fork point is the END of the clicked turn: keep the turn's trailing
+  // file-changes / system rows, stop before the next user message.
+  let end = forkIndex
+  while (end + 1 < transcript.length && transcript[end + 1].kind !== 'user') end += 1
+
+  // Deep-clone: the source session keeps streaming into its own objects.
+  const cloned = JSON.parse(JSON.stringify(transcript.slice(0, end + 1))) as TaskMessage[]
+  const cwd = entry?.cwd ?? record.project.path
+  const title = forkTaskTitle(record.task.prompt)
+  const newTaskId = makeTaskId()
+
+  // Files first: a failed write must not leave an empty task record behind.
+  // saveTaskTranscript/saveTaskRunState only touch task metadata when the task
+  // already exists, so the record is born in getOrCreateSession below.
+  if (!saveTaskTranscript(newTaskId, cloned)) {
+    return { ok: false, error: 'Could not save the forked conversation' }
+  }
+  const sourceRunState = entry?.runState ?? loadTaskRunState(taskId)
+  const forkedRunState = truncateRunStateAtFork(sourceRunState, transcript, end)
+  if (forkedRunState !== null) {
+    saveTaskRunState(newTaskId, forkedRunState)
+  } else if (sourceRunState) {
+    // The transcript is still copied; only the model context is missing.
+    console.warn('[anybuff-fork] could not anchor the SDK history for task', taskId)
+  }
+
+  // Seeds the in-memory session from the files just written (transcript +
+  // truncated run state), so opening the fork is instant and its next turn
+  // resumes with the copied context.
+  getOrCreateSession(cwd, title, newTaskId)
+  const selection = record.task.selection
+  if (selection) updateTaskSelection(newTaskId, selection)
+  return { ok: true, taskId: newTaskId }
 }
 
 /**
