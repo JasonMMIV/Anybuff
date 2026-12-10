@@ -65,8 +65,9 @@ Anthropic-compatible provider, and start chatting.
   agents, DPAPI-encrypted inline tokens.
 - **Context management** — proactive compaction plus reactive overflow
   trim-retry, model failover, and snapshot resume.
-- **Conversation export** — save the entire conversation as a Markdown file
-  from the sidebar menu.
+- **Conversation export** — save the conversation as a Markdown file with
+  tool results omitted, summarized, or full and reasoning optionally
+  included; open it from the sidebar menu.
 - **File preview & run feedback** — click a file for a floating preview with
   quick actions, watch elapsed time on running tasks, and get a gentle
   notification sound when a run finishes, pauses, or is interrupted.

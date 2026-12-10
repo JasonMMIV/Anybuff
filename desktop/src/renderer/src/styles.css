@@ -10658,6 +10658,165 @@ select option {
   inset: -5px 0;
 }
 
+/* ─── Conversation export dialog ─── */
+/* Above the mobile sidebar/drawer (z-index 130/120): Export is launched from
+   the sidebar, which stays open behind the dialog. */
+.export-modal-backdrop {
+  z-index: 140;
+}
+
+.export-modal {
+  width: min(480px, calc(100vw - 48px));
+  padding: 20px;
+}
+
+.export-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text-0);
+}
+
+.export-modal-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.export-modal-hint {
+  margin: 8px 0 16px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.export-section-label {
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.export-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-option,
+.export-reasoning-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+  user-select: none;
+}
+
+.export-option:hover,
+.export-reasoning-row:hover {
+  background: var(--bg-hover);
+}
+
+.export-option.is-selected,
+.export-reasoning-row.is-selected {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.export-option input[type='radio'],
+.export-reasoning-row input[type='checkbox'] {
+  width: 14px !important;
+  height: 14px !important;
+  margin: 1px 0 0 !important;
+  padding: 0 !important;
+  /* .modal input gives every input a text-box border/background; keep the
+     native radio/checkbox glyph. */
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.export-option input[type='radio']:focus-visible,
+.export-reasoning-row input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.export-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.export-option-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-0);
+}
+
+.export-option-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+/* `.modal label` sets a 6px top margin on every label; restore the list
+   rhythm (and the checkbox's own 12px gap). */
+.export-modal .export-option,
+.export-modal .export-reasoning-row {
+  margin: 0;
+}
+
+.export-modal .export-reasoning-row {
+  margin-top: 12px;
+}
+
+.export-modal-actions {
+  margin-top: 18px;
+  align-items: center;
+}
+
+.export-key-hint {
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 4px;
+  font-size: 9.5px;
+  line-height: 1.5;
+  opacity: 0.7;
+}
+
+.is-webview .export-option,
+.is-webview .export-reasoning-row {
+  min-height: 44px;
+}
+
 .is-webview .cap-probe-btn {
   min-height: 44px;
 }

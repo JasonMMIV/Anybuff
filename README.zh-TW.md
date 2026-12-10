@@ -41,7 +41,7 @@ provider，即可開始對話。
 - **Web 搜尋** —— 可切換 provider：Firecrawl（預設、免 key）、AnySearch／Exa MCP（免 key，API key 選用）、Brave Search／Tavily／Tinyfish（需 API key）；provider 被限流時自動 fallback。
 - **MCP 伺服器** —— 於設定頁管理 stdio/http/sse 伺服器、`.agents/mcp.json` 三層掃描（專案 → 父目錄 → 家目錄）、per-server 目標 agent、行內 token 以 DPAPI 加密。
 - **上下文管理** —— 預防性壓縮加上反應式 overflow trim-retry、模型 failover 與快照 resume。
-- **對話匯出** —— 從側邊欄選單即可將整段對話存成 Markdown 檔。
+- **對話匯出** —— 從側邊欄選單匯出 Markdown 檔；工具結果可選不包含／僅摘要（預設）／完整輸出，推理過程預設不匯出。
 - **檔案預覽與執行回饋** —— 點擊檔案即浮動預覽並附快速動作、執行中的任務
   顯示已耗時間、任務結束/暫停/中斷時播放輕柔提示音。
 - **模型能力與 reasoning 維護** —— 連 AnyBuff 從未見過的模型，也能正確運作：探測端點，或貼上任何 LLM 的報告，即可得知它真正支援什麼。

@@ -10,6 +10,7 @@ import MessageQueuePanel, { type QueuedMessage } from './components/MessageQueue
 import ChatNav, { type ChatNavHandle } from './components/ChatNav'
 import ReviewScopePanel from './components/ReviewScopePanel'
 import CompactConfirmModal from './components/CompactConfirmModal'
+import ExportConversationModal from './components/ExportConversationModal'
 import DiagnosticsModal from './components/DiagnosticsModal'
 import RunElapsed from './components/RunElapsed'
 import {
@@ -22,7 +23,8 @@ import { formatBashContext, type BashCommandResult } from './utils/bash-context'
 import {
   serializeConversationToMarkdown,
   suggestExportFileName,
-  type ExportMessage
+  type ExportMessage,
+  type ExportOptions
 } from './utils/export-conversation'
 import {
   isNotificationSoundEnabled,
@@ -694,6 +696,7 @@ export default function App() {
   const [reviewScopeOpen, setReviewScopeOpen] = useState(false)
   /** Manual /compact: the confirmation modal owns the send, not the composer. */
   const [compactConfirmOpen, setCompactConfirmOpen] = useState(false)
+  const [exportRequest, setExportRequest] = useState<{ project: ProjectRecord; task: TaskRecord } | null>(null)
   const [interviewArmed, setInterviewArmed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [followupsByTask, setFollowupsByTask] = useState<Record<string, FollowupItem[]>>({})
@@ -3788,6 +3791,7 @@ export default function App() {
     { open: showDiagnostics, close: () => (setShowDiagnostics(false), true) },
     { open: reviewScopeOpen, close: () => (setReviewScopeOpen(false), true) },
     { open: compactConfirmOpen, close: () => (setCompactConfirmOpen(false), true) },
+    { open: exportRequest !== null, close: () => (setExportRequest(null), true) },
     { open: pendingRevert !== null, close: () => (setPendingRevert(null), true) },
     { open: previewFile !== null, close: () => (setPreviewFile(null), true) },
     { open: editMenu !== null, close: () => (setEditMenu(null), true) },
@@ -4706,9 +4710,14 @@ export default function App() {
     [closeWorkspaceTab, historyTask, newTask]
   )
 
+  /** Sidebar → open the export options dialog; the file is written after confirmation. */
+  const onExportTask = useCallback((project: ProjectRecord, task: TaskRecord) => {
+    setExportRequest({ project, task })
+  }, [])
+
   /** #8 對話匯出：把整段對話(含工具輸入與結果)序列化成 Markdown 檔存下來。 */
-  const onExportTask = useCallback(
-    async (project: ProjectRecord, task: TaskRecord) => {
+  const performExportTask = useCallback(
+    async (project: ProjectRecord, task: TaskRecord, exportOptions: ExportOptions) => {
       // 1) Gather the full transcript — the sidebar list only carries titles.
       let transcript: ExportMessage[]
       if (isPreview) {
@@ -4729,9 +4738,12 @@ export default function App() {
 
       // 2) Serialize to Markdown (upstream /copy format, adapted — see
       //    utils/export-conversation.ts).
-      const { text, messageCount } = serializeConversationToMarkdown(transcript)
-      if (!text.trim()) {
-        setNotice('Nothing to export — the conversation is empty.')
+      const { text, messageCount, hasContent } = serializeConversationToMarkdown(
+        transcript,
+        exportOptions
+      )
+      if (!hasContent) {
+        setNotice('Nothing to export — the conversation has no content with these options.')
         return
       }
       const defaultName = suggestExportFileName(task.prompt, project.name)
@@ -5539,6 +5551,16 @@ export default function App() {
               />
             )}
             {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
+            {exportRequest && (
+              <ExportConversationModal
+                onCancel={() => setExportRequest(null)}
+                onExport={(options) => {
+                  const request = exportRequest
+                  setExportRequest(null)
+                  void performExportTask(request.project, request.task, options)
+                }}
+              />
+            )}
             <Sidebar
               open={leftOpen}
               onClose={() => setLeftOpen(false)}
