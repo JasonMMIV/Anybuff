@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
-import type { ExportOptions, ToolResultExportMode } from '../utils/export-conversation'
-import { DownloadIcon, XIcon } from './Icons'
+import type {
+  ExportOptions,
+  ToolResultExportMode,
+} from '../utils/export-conversation'
+import { XIcon } from './Icons'
 
 interface ExportConversationModalProps {
   onCancel: () => void
@@ -15,13 +18,21 @@ const TOOL_RESULT_OPTIONS: Array<{
   label: string
   description: string
 }> = [
-  { value: 'none', label: "Don't include", description: 'Omit tool cards entirely.' },
+  {
+    value: 'none',
+    label: "Don't include",
+    description: 'Omit tool cards entirely.',
+  },
   {
     value: 'summary',
     label: 'Summary only',
     description: 'Tool name, key parameters, status and condensed diff.',
   },
-  { value: 'full', label: 'Full output', description: 'Keep every tool input and result.' },
+  {
+    value: 'full',
+    label: 'Full output',
+    description: 'Keep every tool input and result.',
+  },
 ]
 
 /**
@@ -33,7 +44,8 @@ export default function ExportConversationModal({
   onCancel,
   onExport,
 }: ExportConversationModalProps) {
-  const [toolResults, setToolResults] = useState<ToolResultExportMode>(DEFAULT_TOOL_RESULTS)
+  const [toolResults, setToolResults] =
+    useState<ToolResultExportMode>(DEFAULT_TOOL_RESULTS)
   const [includeReasoning, setIncludeReasoning] = useState(false)
   // A fast double-Enter must not open two native save dialogs before the
   // parent unmounts this dialog.
@@ -74,20 +86,18 @@ export default function ExportConversationModal({
           // Enter exports from anywhere in the dialog; focused buttons keep
           // their native action (Cancel cancels, Export submits). Escape is
           // handled by the window listener so it also works after focus leaves.
-          if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) {
+          if (
+            event.key === 'Enter' &&
+            !(event.target instanceof HTMLButtonElement)
+          ) {
             event.preventDefault()
             event.stopPropagation()
             submit()
           }
         }}
       >
-        <div className="export-modal-head">
-          <div className="export-modal-title" id="export-modal-title">
-            <span className="export-modal-icon">
-              <DownloadIcon size={16} />
-            </span>
-            <span>Export conversation</span>
-          </div>
+        <div className="review-scope-head">
+          <h2 id="export-modal-title">Export conversation</h2>
           <button
             type="button"
             className="chip-x"
@@ -99,7 +109,9 @@ export default function ExportConversationModal({
           </button>
         </div>
 
-        <p className="export-modal-hint">Saved as a Markdown file. Choose what it should contain.</p>
+        <p className="review-scope-hint">
+          Saved as a Markdown file. Choose what it should contain.
+        </p>
 
         <form
           onSubmit={(event) => {
@@ -107,8 +119,17 @@ export default function ExportConversationModal({
             submit()
           }}
         >
-          <div className="export-section-label">Tool execution results</div>
-          <div className="export-option-list" role="radiogroup" aria-label="Tool execution results">
+          <div
+            className="export-section-label"
+            id="export-tool-results-heading"
+          >
+            Tool execution results
+          </div>
+          <div
+            className="export-option-list"
+            role="radiogroup"
+            aria-labelledby="export-tool-results-heading"
+          >
             {TOOL_RESULT_OPTIONS.map((option) => {
               const selected = toolResults === option.value
               return (
@@ -117,6 +138,7 @@ export default function ExportConversationModal({
                   className={`export-option${selected ? ' is-selected' : ''}`}
                 >
                   <input
+                    id={`export-tool-result-${option.value}`}
                     type="radio"
                     name="export-tool-results"
                     value={option.value}
@@ -126,36 +148,46 @@ export default function ExportConversationModal({
                   />
                   <span className="export-option-text">
                     <span className="export-option-label">{option.label}</span>
-                    <span className="export-option-desc">{option.description}</span>
+                    <span className="export-option-desc">
+                      {option.description}
+                    </span>
                   </span>
                 </label>
               )
             })}
           </div>
 
-          <label className={`export-reasoning-row${includeReasoning ? ' is-selected' : ''}`}>
-            <input
-              type="checkbox"
-              checked={includeReasoning}
-              onChange={(event) => setIncludeReasoning(event.target.checked)}
-            />
-            <span className="export-option-text">
-              <span className="export-option-label">Include reasoning</span>
-              <span className="export-option-desc">
-                Add the model&apos;s reasoning to the file.
+          <div
+            className="export-section-label export-reasoning-heading"
+            id="export-reasoning-heading"
+          >
+            Reasoning
+          </div>
+          <div role="group" aria-labelledby="export-reasoning-heading">
+            <label
+              className={`export-reasoning-row${includeReasoning ? ' is-selected' : ''}`}
+            >
+              <input
+                id="export-include-reasoning"
+                type="checkbox"
+                checked={includeReasoning}
+                onChange={(event) => setIncludeReasoning(event.target.checked)}
+              />
+              <span className="export-option-text">
+                <span className="export-option-label">Include reasoning</span>
+                <span className="export-option-desc">
+                  Add the model&apos;s reasoning to the file.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          </div>
 
-          <div className="modal-actions export-modal-actions">
-            <button type="button" className="btn ghost" onClick={onCancel}>
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={onCancel}>
               Cancel
             </button>
             <button type="submit" className="btn primary">
-              <span>Export</span>
-              <span className="export-key-hint" aria-hidden="true">
-                Enter
-              </span>
+              Export
             </button>
           </div>
         </form>

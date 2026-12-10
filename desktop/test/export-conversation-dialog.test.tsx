@@ -5,7 +5,7 @@ import ExportConversationModal from '../src/renderer/src/components/ExportConver
 
 function render(): string {
   return renderToStaticMarkup(
-    <ExportConversationModal onCancel={() => {}} onExport={() => {}} />
+    <ExportConversationModal onCancel={() => {}} onExport={() => {}} />,
   )
 }
 
@@ -18,10 +18,20 @@ describe('ExportConversationModal', () => {
     expect(html).toContain('value="none"')
     expect(html).toContain('value="summary"')
     expect(html).toContain('value="full"')
-    expect(html).toMatch(/value="summary"[^>]*checked=""|checked=""[^>]*value="summary"/)
+    expect(html).toMatch(
+      /value="summary"[^>]*checked=""|checked=""[^>]*value="summary"/,
+    )
     expect(html).not.toMatch(/type="checkbox"[^>]*checked/)
+    expect(html).toContain('>Reasoning<')
     expect(html).toContain('Include reasoning')
+    expect(html).toContain('aria-labelledby="export-tool-results-heading"')
+    expect(html).toContain('aria-labelledby="export-reasoning-heading"')
+    expect(html.indexOf('>Reasoning<')).toBeLessThan(
+      html.indexOf('Include reasoning'),
+    )
     expect(html).toContain('Cancel')
-    expect(html).toContain('>Export<')
+    const exportButton =
+      /<button[^>]*type="submit"[^>]*>([^<]*)<\/button>/.exec(html)
+    expect(exportButton?.[1]).toBe('Export')
   })
 })

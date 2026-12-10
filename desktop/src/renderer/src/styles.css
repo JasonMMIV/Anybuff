@@ -8332,6 +8332,10 @@ select option {
 }
 
 :root[data-theme='light'] .modal {
+  /* Elevated surfaces read as pure white in light mode — file-preview, the
+     preset picker, revert and agent-delete modals already sat on --bg-1; this
+     brings the base .modal onto the same surface. Dark mode keeps --bg-2. */
+  background: var(--bg-1);
   box-shadow: 0 24px 70px rgba(30, 40, 60, 0.22);
 }
 
@@ -10666,46 +10670,18 @@ select option {
 }
 
 .export-modal {
-  width: min(480px, calc(100vw - 48px));
-  padding: 20px;
-}
-
-.export-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  width: min(360px, calc(100vw - 48px));
+  padding: 16px;
   gap: 8px;
 }
 
-.export-modal-title {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 15.5px;
-  font-weight: 600;
-  color: var(--text-0);
-}
-
-.export-modal-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.export-modal-hint {
-  margin: 8px 0 16px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-2);
+/* Tighter than the shared hint's 14px bottom margin — this dialog is compact. */
+.export-modal .review-scope-hint {
+  margin-bottom: 8px;
 }
 
 .export-section-label {
-  margin-bottom: 7px;
+  margin-bottom: 6px;
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -10713,10 +10689,14 @@ select option {
   color: var(--text-2);
 }
 
+.export-reasoning-heading {
+  margin-top: 18px;
+}
+
 .export-option-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .export-option,
@@ -10724,7 +10704,7 @@ select option {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: transparent;
@@ -10746,19 +10726,68 @@ select option {
 
 .export-option input[type='radio'],
 .export-reasoning-row input[type='checkbox'] {
-  width: 14px !important;
-  height: 14px !important;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px !important;
+  height: 15px !important;
   margin: 1px 0 0 !important;
   padding: 0 !important;
-  /* .modal input gives every input a text-box border/background; keep the
-     native radio/checkbox glyph. */
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  /* .modal input gives every input a text-box border/background; draw the
+     control instead so the radio and the checkbox share one circular shape. */
+  display: grid;
+  place-content: center;
+  box-sizing: border-box;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-1);
   box-shadow: none;
-  accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+/* On the light theme's white dialog an unfilled circle would sit white-on-white
+   and go flat; give it the old dialog tint (--bg-2) so it pops again. Dark mode
+   keeps the --bg-1 fill it has always had. */
+:root[data-theme='light'] .export-option input[type='radio']:not(:checked),
+:root[data-theme='light'] .export-reasoning-row input[type='checkbox']:not(:checked) {
+  background: var(--bg-2);
+}
+
+/* One shape, two glyphs: a checked radio fills with a dot, the reasoning
+   checkbox fills with a check — both on the same accent circle. */
+.export-option input[type='radio']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  transform: scale(0);
+  transition: transform 0.12s ease;
+}
+
+.export-reasoning-row input[type='checkbox']::before {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--on-accent);
+  border-bottom: 2px solid var(--on-accent);
+  transform: rotate(-45deg) scale(0);
+  transition: transform 0.12s ease;
+}
+
+.export-option input[type='radio']:checked,
+.export-reasoning-row input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.export-option input[type='radio']:checked::before {
+  transform: scale(1);
+}
+
+.export-reasoning-row input[type='checkbox']:checked::before {
+  transform: rotate(-45deg) scale(1);
 }
 
 .export-option input[type='radio']:focus-visible,
@@ -10775,8 +10804,8 @@ select option {
 }
 
 .export-option-label {
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   line-height: 1.35;
   color: var(--text-0);
 }
@@ -10787,29 +10816,11 @@ select option {
   color: var(--text-2);
 }
 
-/* `.modal label` sets a 6px top margin on every label; restore the list
-   rhythm (and the checkbox's own 12px gap). */
+/* `.modal label` sets a 6px top margin on every label; the option list and
+   section heading own the spacing instead. */
 .export-modal .export-option,
 .export-modal .export-reasoning-row {
   margin: 0;
-}
-
-.export-modal .export-reasoning-row {
-  margin-top: 12px;
-}
-
-.export-modal-actions {
-  margin-top: 18px;
-  align-items: center;
-}
-
-.export-key-hint {
-  padding: 0 4px;
-  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-  border-radius: 4px;
-  font-size: 9.5px;
-  line-height: 1.5;
-  opacity: 0.7;
 }
 
 .is-webview .export-option,
