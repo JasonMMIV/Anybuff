@@ -1,4 +1,4 @@
-import { CodebuffClient, type FileFilter, type PrintModeEvent, type RunState } from '@codebuff/sdk'
+import { CodebuffClient, type CustomToolDefinition, type FileFilter, type PrintModeEvent, type RunState } from '@codebuff/sdk'
 import {
   UNKNOWN_MODEL_CONTEXT_FALLBACK,
   compactMessagesForResume,
@@ -54,6 +54,14 @@ import { resolveRunAdmission } from './admission'
 import type { QueryIndexData, QueryIndexQuery, QueryIndexResult } from '../contracts/codebase-index'
 import type { EventSink } from '../events'
 import type { FileChange, TodoItem, UiEvent } from '../contracts/types'
+import {
+  READ_CONVERSATION_TOOL_NAME,
+  buildReadConversationTool,
+  collectStickyRefs,
+  extractConversationTokens,
+  resolveConversationRefs,
+  type ConversationRef
+} from '../conversations'
 
 /**
  * Embeds CodebuffClient in the main process.
@@ -736,6 +744,32 @@ export async function buildAgentDefinitions(cwd: string): Promise<{ definitions:
   return { definitions: merged, local }
 }
 
+/**
+ * ADR-41: mount `read_conversation` on the three SELECTABLE roots only. The
+ * custom tool reaches the model only when the root's `toolNames` contains it
+ * (agent-runtime filters `additionalToolDefinitions` by that list), so the
+ * root definition — never `agents/` — is patched here. Sub-agents deliberately
+ * get no conversation surface. Returns the tool to pass as
+ * `customToolDefinitions`, or null when the allowlist is empty.
+ */
+export function attachReadConversationTool(
+  definitions: Record<string, any>,
+  refs: readonly ConversationRef[]
+): CustomToolDefinition | null {
+  const tool = buildReadConversationTool(refs)
+  if (!tool) return null
+  for (const rootId of ['base2', 'base2-plan', 'base-chat']) {
+    const definition = definitions[rootId]
+    if (!definition || !Array.isArray(definition.toolNames)) continue
+    if (definition.toolNames.includes(READ_CONVERSATION_TOOL_NAME)) continue
+    definitions[rootId] = {
+      ...definition,
+      toolNames: [...definition.toolNames, READ_CONVERSATION_TOOL_NAME]
+    }
+  }
+  return tool
+}
+
 export interface RunResult {
   ok: boolean
   taskId?: string
@@ -771,6 +805,9 @@ export interface StartRunOptions {
   reasoningEffort?: string
   /** #17 multimodal content parts (images pasted/attached in the composer). */
   content?: Array<{ type: 'image'; image: string; mediaType: string }>
+  /** ADR-41: conversation ids referenced with `@conv:` this turn. Merged with
+   *  the task's sticky set to build the `read_conversation` allowlist. */
+  referencedTaskIds?: string[]
 }
 
 /** UI agent mode → bundled root agent id (mirrors the upstream CLI's AGENT_MODE_TO_ID table).
@@ -1047,6 +1084,36 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
       emit({ type: 'error', message: `Custom agents failed to load: ${agentLoadError instanceof Error ? agentLoadError.message : String(agentLoadError)}` })
     }
     const currentSettings = loadSettings()
+    // ADR-41: conversation references. The allowlist is the STICKY set — every
+    // `@conv:<taskId>` id in this task's user messages plus this payload's ids —
+    // resolved across projects, deduped, capped, and fenced with z.enum. Only
+    // the three selectable roots get the tool; sub-agents never see it.
+    let readConversationTool: CustomToolDefinition | null = null
+    try {
+      const stickyRefs = collectStickyRefs(taskId, opts.referencedTaskIds, displayText)
+      if (stickyRefs.length > 0) {
+        // This turn's explicit refs win the 20-id cap over older sticky ids.
+        const priorityRefs = [
+          ...(opts.referencedTaskIds ?? []),
+          ...extractConversationTokens(displayText)
+        ]
+        const resolved = resolveConversationRefs(stickyRefs, priorityRefs)
+        if (resolved.unknown.length > 0) {
+          console.warn(
+            `[anybuff-conversation] dropped unknown conversation ids: ${resolved.unknown.join(', ')}`
+          )
+        }
+        readConversationTool = attachReadConversationTool(definitions, resolved.refs)
+        if (readConversationTool) {
+          console.info(
+            `[anybuff-conversation] read_conversation mounted for task ${taskId} (${resolved.refs.length} conversation(s))`
+          )
+        }
+      }
+    } catch (conversationError) {
+      // A broken/missing reference must never block the run.
+      console.warn('[anybuff-conversation] failed to mount read_conversation:', conversationError)
+    }
     // The main agent's model for THIS run: agent route → task-scoped selection
     // → global default (resolveRoutedModelForRun precedence). Stamped onto the
     // finish event (and transcript) so the message footer can show which model
@@ -1258,6 +1325,9 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
         // #4 圖片附件: base64 image parts ride the SDK's multimodal content
         // channel (never the prompt string) so vision-capable models see them.
         ...(imageContent.length > 0 ? { content: imageContent } : {}),
+        // ADR-41: the fenced conversation-reference tool (mounted only when the
+        // sticky allowlist resolved to at least one existing conversation).
+        ...(readConversationTool ? { customToolDefinitions: [readConversationTool] } : {}),
         // #17 保險絲: user-configured per-run step cap (0 → SDK default 200)
         // and cost-mode flag. maxAgentSteps resets every run by SDK semantics.
         ...(currentSettings.maxAgentSteps && currentSettings.maxAgentSteps > 0

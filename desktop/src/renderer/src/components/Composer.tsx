@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { ArrowUpIcon, ChatIcon, HammerIcon, LightbulbIcon, ListIcon, PaperclipIcon, PlusIcon, SpecialistIcon, SparklesIcon, StopIcon, XIcon } from './Icons'
 import CustomSelect from './CustomSelect'
+import type { MentionConversationInfo } from '../utils/conversation-mentions'
 
 export interface Attachment {
   path: string
@@ -90,6 +91,9 @@ interface ComposerProps {
    *  the mode's agent and spawns the mention as a sub-agent (upstream
    *  "Spawn mentioned agents" semantics; no per-turn root override). */
   agentMentions: AgentMentionInfo[]
+  /** ADR-41: conversations offered by the @-mention menu (all projects). An
+   *  empty list hides the "Conversations…" entry (e.g. browser preview). */
+  conversationMentions: MentionConversationInfo[]
   /** Increment to programmatically focus the textarea (e.g. after Revert restores a message). */
   focusSignal?: number
   /** Open the /review scope picker (#5 第二批). */
@@ -113,8 +117,12 @@ import { clampComposerSelection, type ComposerDraft } from '../utils/composer-dr
 type Mention =
   | { kind: 'file'; query: string }
   | { kind: 'agent'; query: string }
+  | { kind: 'conversation'; query: string }
   | { kind: 'skill'; query: string }
   | null
+
+/** Mention token ending at the caret: @conv:<id>, @file, @agent or /skill. */
+const MENTION_TOKEN_RE = /(@conv:[\w-]*|@[\w./\\\- ]*|\/[\w:./\\-]*)$/i
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
@@ -415,9 +423,13 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
   // but a trailing space (or the caret sitting after one) ends the token.
   const detectMention = (value: string, caret: number): Mention => {
     const before = value.slice(0, caret)
-    const wordMatch = before.match(/(@[\w./\\\- ]*|\/[\w:./\\-]*)$/)
+    const wordMatch = before.match(MENTION_TOKEN_RE)
     if (!wordMatch) return null
     const token = wordMatch[1]
+    // ADR-41: `@conv:<taskId>` is a data reference, never an agent/file.
+    if (/^@conv:/i.test(token)) {
+      return { kind: 'conversation', query: token.slice('@conv:'.length).toLowerCase() }
+    }
     if (token.startsWith('@')) {
       const query = token.slice(1).toLowerCase()
       // #20 @agent: leading '@' and the query looks like an id (no path
@@ -449,7 +461,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     const caret = el.selectionStart
     const before = el.value.slice(0, caret)
     const after = el.value.slice(caret)
-    const tokenMatch = before.match(/(@[\w./\\\- ]*|\/[\w:./\\-]*)$/)
+    const tokenMatch = before.match(MENTION_TOKEN_RE)
     if (!tokenMatch) return
     const start = caret - tokenMatch[1].length
     const value = before.slice(0, start) + replacement + after
@@ -476,7 +488,27 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     mention?.kind === 'skill'
       ? [...SLASH_COMMANDS.filter((c) => c.id.includes(mention.query)), ...skills.filter((s) => s.name.toLowerCase().includes(mention.query))]
       : []
-  const mentionList = mention?.kind === 'file' ? filteredFiles : mention?.kind === 'agent' ? filteredAgents : filteredSkills
+  const conversationQuery = mention?.kind === 'conversation' ? mention.query.trim() : ''
+  const filteredConversations =
+    mention?.kind === 'conversation'
+      ? props.conversationMentions.filter((conversation) => {
+          const query = conversationQuery
+          if (!query) return true
+          return (
+            conversation.taskId.toLowerCase().includes(query) ||
+            conversation.title.toLowerCase().includes(query) ||
+            conversation.projectName.toLowerCase().includes(query)
+          )
+        })
+      : []
+  const mentionList =
+    mention?.kind === 'file'
+      ? filteredFiles
+      : mention?.kind === 'agent'
+        ? filteredAgents
+        : mention?.kind === 'conversation'
+          ? filteredConversations
+          : filteredSkills
 
   const selectFile = (relPath: string) => {
     replaceToken(`@${relPath} `)
@@ -492,6 +524,34 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
    *  ("Spawn mentioned agents") — the root never changes. */
   const selectAgentMention = (agent: AgentMentionInfo) => {
     replaceToken(`@${agent.id} `)
+  }
+
+  /** ADR-41: pick a referenced conversation — inserts `@conv:<taskId> `.
+   *  The token is rewritten into a reference block at send time. */
+  const selectConversationMention = (conversation: MentionConversationInfo) => {
+    replaceToken(`@conv:${conversation.taskId} `)
+  }
+
+  /** Open the conversation menu from the "Conversations…" entry. `replaceToken`
+   *  clears `mention`, so this replaces the token and sets the state itself. */
+  const openConversationMenu = () => {
+    const el = textareaRef.current
+    if (!el) return
+    const caret = el.selectionStart
+    const before = el.value.slice(0, caret)
+    const after = el.value.slice(caret)
+    const tokenMatch = before.match(MENTION_TOKEN_RE)
+    const start = tokenMatch ? caret - tokenMatch[1].length : caret
+    const value = `${before.slice(0, start)}@conv:${after}`
+    lastLocalPromptRef.current = value
+    onChange(value)
+    setMention({ kind: 'conversation', query: '' })
+    setMentionIndex(0)
+    requestAnimationFrame(() => {
+      el.focus()
+      const pos = start + '@conv:'.length
+      el.setSelectionRange(pos, pos)
+    })
   }
 
   const selectSkill = (skill: SkillInfo | { id: string }) => {
@@ -595,6 +655,10 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     }
     if (mention.kind === 'agent') {
       selectAgentMention(first as AgentMentionInfo)
+      return true
+    }
+    if (mention.kind === 'conversation') {
+      selectConversationMention(first as MentionConversationInfo)
       return true
     }
     return false
@@ -717,6 +781,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
                   e.preventDefault()
                   if (mention.kind === 'file') selectFile(list[mentionIndex] as string)
                   else if (mention.kind === 'agent') selectAgentMention(list[mentionIndex] as AgentMentionInfo)
+                  else if (mention.kind === 'conversation') selectConversationMention(list[mentionIndex] as MentionConversationInfo)
                   return
                 }
                 if (e.key === 'Enter') {
@@ -724,6 +789,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
                   const item = list[mentionIndex]
                   if (mention.kind === 'file') selectFile(item as string)
                   else if (mention.kind === 'agent') selectAgentMention(item as AgentMentionInfo)
+                  else if (mention.kind === 'conversation') selectConversationMention(item as MentionConversationInfo)
                   else selectSkill(item as SkillInfo | { id: string })
                   return
                 }
@@ -778,6 +844,52 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
                   >
                     <span className="mention-icon">📄</span>
                     <span className="mention-text">{f}</span>
+                  </button>
+                ))
+              ))}
+
+            {/* ADR-41: entry point — conversations from every project. */}
+            {mention.kind === 'agent' &&
+              mention.query === '' &&
+              props.conversationMentions.length > 0 && (
+                <button
+                  className="mention-item"
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    openConversationMenu()
+                  }}
+                >
+                  <span className="mention-icon">💬</span>
+                  <span className="mention-text">Conversations…</span>
+                  <span className="mention-desc">reference an earlier conversation from any project</span>
+                </button>
+              )}
+
+            {mention.kind === 'conversation' &&
+              (filteredConversations.length === 0 ? (
+                <div className="mention-empty">No matching conversations</div>
+              ) : (
+                filteredConversations.map((conversation, i) => (
+                  <button
+                    key={conversation.taskId}
+                    ref={(el) => {
+                      menuItemRefs.current[i] = el
+                    }}
+                    className={`mention-item ${i === mentionIndex ? 'selected' : ''}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      selectConversationMention(conversation)
+                    }}
+                    onMouseEnter={() => setMentionIndex(i)}
+                  >
+                    <span className="mention-icon">💬</span>
+                    <span className="mention-text">{conversation.title}</span>
+                    <span className="mention-desc">
+                      {conversation.projectName}
+                      {conversation.updatedAt
+                        ? ` · ${new Date(conversation.updatedAt).toLocaleDateString()}`
+                        : ''}
+                    </span>
                   </button>
                 ))
               ))}

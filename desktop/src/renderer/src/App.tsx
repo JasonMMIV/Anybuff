@@ -59,6 +59,12 @@ import {
 } from './utils/queue-routing'
 import { promptVisibleInActiveTab } from './utils/prompt-routing'
 import {
+  buildConversationRefsBlock,
+  extractConversationRefs,
+  stripConversationTokens,
+  type MentionConversationInfo
+} from './utils/conversation-mentions'
+import {
   clampTabReasoningEffort,
   DEFAULT_TAB_SELECTION,
   mergeTabSelection,
@@ -2258,11 +2264,35 @@ export default function App() {
     }
   }, [refreshProjects, applyOpenedFolder])
 
+  // ADR-41: every local conversation is a possible `@conv:` reference. Built
+  // from the existing listProjects payload — no extra channel or IPC surface.
+  const conversationMentions = useMemo<MentionConversationInfo[]>(() => {
+    const out: MentionConversationInfo[] = []
+    for (const project of projects) {
+      for (const task of project.tasks ?? []) {
+        out.push({
+          taskId: task.id,
+          projectPath: project.path,
+          projectName: project.name,
+          title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+          updatedAt: task.updatedAt ?? task.createdAt
+        })
+      }
+    }
+    return out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  }, [projects])
+
   // Compose final prompt: resolve @ files, /skills, and attachments
   const buildFinalPrompt = useCallback(
-    async (raw: string, extraAttachments?: Attachment[]): Promise<string> => {
+    async (
+      raw: string,
+      extraAttachments?: Attachment[]
+    ): Promise<{ prompt: string; referencedTaskIds: string[] }> => {
       const lines: string[] = []
-      let text = raw
+      // ADR-41: `@conv:` refs are stripped before sending (the root must never
+      // read them as a spawn) and re-added as a reference index at the end.
+      const referencedTaskIds = extractConversationRefs(raw)
+      let text = stripConversationTokens(raw)
 
       // Resolve /skill:name token
       const skillTokens = text.match(/\/skill:([\w.-]+)/g) ?? []
@@ -2323,10 +2353,20 @@ export default function App() {
         }
       }
 
-      const final = text.trim() + (lines.length > 0 ? `\n\n${lines.join('\n\n')}` : '')
-      return final
+      const refsBlock = buildConversationRefsBlock(
+        referencedTaskIds
+          .map((id) => conversationMentions.find((item) => item.taskId === id))
+          .filter((item): item is MentionConversationInfo => Boolean(item))
+      )
+      // A draft that holds ONLY references still needs a prompt: the host
+      // rejects an empty one, so give the model a neutral read request.
+      const body =
+        text.trim() ||
+        (referencedTaskIds.length > 0 ? 'Please read the referenced conversation(s).' : '')
+      const final = [body, lines.join('\n\n'), refsBlock].filter(Boolean).join('\n\n')
+      return { prompt: final, referencedTaskIds }
     },
-    [attachments, skills, fileCandidates, cwd]
+    [attachments, skills, fileCandidates, cwd, conversationMentions]
   )
 
   /* ── #2 執行中訊息佇列：edit / reorder / delete / promote ── */
@@ -2336,8 +2376,14 @@ export default function App() {
       // Re-bake using the attachments snapshot captured at enqueue time — the
       // global strip is cleared after send, so the queue owns its own copy.
       const msg = queuedMessages.find((m) => m.id === id)
-      const finalPrompt = await buildFinalPrompt(text, msg?.attachments)
-      setQueuedMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text, finalPrompt } : m)))
+      const baked = await buildFinalPrompt(text, msg?.attachments)
+      setQueuedMessages((prev) =>
+        prev.map((m) =>
+          m.id === id
+            ? { ...m, text, finalPrompt: baked.prompt, referencedTaskIds: baked.referencedTaskIds }
+            : m
+        )
+      )
     },
     [buildFinalPrompt, queuedMessages]
   )
@@ -2606,7 +2652,9 @@ export default function App() {
 
       // Bake @file contents etc. in BEFORE queueing so a queued message keeps
       // exactly what was selected when it was written (#2 執行中訊息佇列).
-      const bakedBody = await buildFinalPrompt(text, sendAttachments)
+      const baked = await buildFinalPrompt(text, sendAttachments)
+      const bakedBody = baked.prompt
+      const sendRefs = baked.referencedTaskIds
       // #9: prepend any captured `!command` outputs as <user_terminal_commands>
       // context, then clear the stash (they belong to this turn only).
       const bashContext =
@@ -2706,7 +2754,8 @@ export default function App() {
             cwd: sendCwd,
             mode: opts?.mode ?? (initRun ? 'default' : agentMode),
             model: sendModel,
-            reasoningEffort: sendReasoningEffort
+            reasoningEffort: sendReasoningEffort,
+            referencedTaskIds: sendRefs
           }
         ])
         setPrompt('')
@@ -2810,7 +2859,10 @@ export default function App() {
         ...(sendModel ? { model: sendModel } : {}),
         ...(sendReasoningEffort ? { reasoningEffort: sendReasoningEffort } : {}),
         // #4: pasted/attached images ride the multimodal content channel.
-        ...(imageContent.length > 0 ? { content: imageContent } : {})
+        ...(imageContent.length > 0 ? { content: imageContent } : {}),
+        // ADR-41: `@conv:` ids for this turn (the host merges them into the
+        // task's sticky allowlist, so later turns need no re-reference).
+        ...(sendRefs.length > 0 ? { referencedTaskIds: sendRefs } : {})
       }) as Promise<{ ok: boolean; taskId?: string; error?: string; code?: string; interrupted?: boolean; reason?: string; errorMessage?: string; steeredLeftovers?: { pushId: string; text: string }[] }>
       // The task record is created synchronously at the start of the main-process
       // handler — refresh the sidebar immediately so the conversation shows up
@@ -2842,7 +2894,8 @@ export default function App() {
               cwd: sendCwd,
               mode: opts?.mode ?? (initRun ? 'default' : agentMode),
               model: sendModel,
-              reasoningEffort: sendReasoningEffort
+              reasoningEffort: sendReasoningEffort,
+              referencedTaskIds: sendRefs
             }
           ])
           if (result.code === 'task-busy') {
@@ -2988,7 +3041,10 @@ export default function App() {
           ...(taskTabSelection ? { selection: taskTabSelection } : {}),
           ...(item.model ? { model: item.model } : {}),
           ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
-          ...(imageContent.length > 0 ? { content: imageContent } : {})
+          ...(imageContent.length > 0 ? { content: imageContent } : {}),
+          ...(item.referencedTaskIds?.length
+            ? { referencedTaskIds: item.referencedTaskIds }
+            : {})
         })) as {
           ok: boolean
           error?: string
@@ -6162,6 +6218,7 @@ export default function App() {
                     fileCandidates={fileCandidates}
                     skills={skills}
                     agentMentions={agentMentions}
+                    conversationMentions={isPreview ? [] : conversationMentions}
                     focusSignal={focusSignal}
                   />
                 </>

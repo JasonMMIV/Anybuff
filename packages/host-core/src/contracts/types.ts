@@ -118,6 +118,24 @@ export interface RunPromptPayload {
   mode?: UIAgentMode
   /** #4 圖片附件/剪貼簿貼圖: base64 image parts sent alongside the prompt. */
   content?: RunImagePart[]
+  /** ADR-41: task ids the user referenced with `@conv:` in this turn; merged
+   *  with the task's sticky set to build the `read_conversation` allowlist. */
+  referencedTaskIds?: string[]
+}
+
+/**
+ * One conversation offered by the composer's @-mention menu (ADR-41). Built
+ * from the existing `listProjects` payload — no extra channel. The renderer
+ * keeps a structurally identical local copy so it never imports host-core.
+ */
+export interface MentionConversationInfo {
+  taskId: string
+  projectPath: string
+  projectName: string
+  /** First prompt, one line. */
+  title: string
+  /** Epoch ms (updatedAt ?? createdAt) — used for newest-first ordering. */
+  updatedAt?: number
 }
 
 /** Entry of AnyBuff:listMentionAgents — an agent offered by the @-mention menu. */

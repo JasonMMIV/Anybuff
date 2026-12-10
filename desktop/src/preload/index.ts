@@ -204,6 +204,8 @@ const api = {
     }
     /** #4 base64 image parts (composer paste/attach), see host contracts. */
     content?: Array<{ type: 'image'; image: string; mediaType: string }>
+    /** ADR-41: conversation ids referenced with `@conv:` in this turn. */
+    referencedTaskIds?: string[]
   }) => ipcRenderer.invoke('AnyBuff:runPrompt', payload),
   abort: (payload?: { taskId?: string; runId?: string }) =>
     ipcRenderer.invoke('AnyBuff:abort', payload),

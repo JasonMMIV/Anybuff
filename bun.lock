@@ -117,6 +117,7 @@
         "@codebuff/sdk": "*",
         "typescript5": "npm:typescript@^5.9.3",
         "ws": "^8.18.0",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "@types/node": "^22.10.0",

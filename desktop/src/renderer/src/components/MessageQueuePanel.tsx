@@ -29,6 +29,9 @@ export interface QueuedMessage {
    *  not retroactively change a queued message. */
   model?: string
   reasoningEffort?: string
+  /** ADR-41: conversation ids referenced with `@conv:` when this message was
+   *  written — carried through to the dispatched runPrompt payload. */
+  referencedTaskIds?: string[]
 }
 
 interface MessageQueuePanelProps {

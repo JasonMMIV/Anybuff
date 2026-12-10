@@ -1944,12 +1944,26 @@ export function moveTaskToProject(taskId: string, projectPath: string): MoveTask
 
   task.updatedAt = Date.now()
   destination.tasks.unshift(task)
+  // A destination can accumulate records from many moves — keep the same cap
+  // ensureProjectTask enforces (newest first).
   // Most-recently-used ordering: the project that just received the
   // conversation moves to the front (mirrors ensureProjectTask).
+  if (destination.tasks.length > MAX_TASKS_PER_PROJECT) {
+    destination.tasks = destination.tasks.slice(0, MAX_TASKS_PER_PROJECT)
+  }
   s.projects = [destination, ...s.projects.filter((p) => p.path !== projectPath)]
   saveSettings(s)
   return { ok: true, project: destination, task }
 }
+
+/**
+ * Max task records kept per project. Transcript / run-state / checkpoint files
+ * are keyed by task id and stay on disk; this cap only bounds the settings
+ * metadata that feeds the sidebar and the `@conv:` mention menu (ADR-41).
+ * Raised from 100 so references can reach older conversations; a truly
+ * unbounded listing stays a phase-2 concern (`list_conversations`).
+ */
+export const MAX_TASKS_PER_PROJECT = 500
 
 /** Allocate a fresh task id (same shape ensureProjectTask mints inline). */
 export function makeTaskId(): string {
@@ -1992,7 +2006,9 @@ export function ensureProjectTask(cwd: string, title: string, taskId?: string): 
   }
   const task: TaskRecord = { id: taskId || makeTaskId(), prompt: title.slice(0, 300), createdAt: Date.now() }
   project.tasks.unshift(task)
-  if (project.tasks.length > 100) project.tasks = project.tasks.slice(0, 100)
+  if (project.tasks.length > MAX_TASKS_PER_PROJECT) {
+    project.tasks = project.tasks.slice(0, MAX_TASKS_PER_PROJECT)
+  }
   saveSettings(s)
   return task
 }

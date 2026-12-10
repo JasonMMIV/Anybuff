@@ -39,6 +39,8 @@ export interface RunPromptPayload {
   }
   /** #4 base64 image parts (see contracts/types.ts RunImagePart). */
   content?: Array<{ type: 'image'; image: string; mediaType: string }>
+  /** ADR-41: conversation ids referenced with `@conv:` this turn. */
+  referencedTaskIds?: string[]
 }
 
 /** AnyBuff:runPrompt */
@@ -116,6 +118,7 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
     model,
     reasoningEffort,
     content: payload.content,
+    referencedTaskIds: payload.referencedTaskIds,
   })
 }
 

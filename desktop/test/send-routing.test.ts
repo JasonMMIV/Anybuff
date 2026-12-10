@@ -63,6 +63,10 @@ describe('canSteerRunningTurn (ADR-30 send routing)', () => {
   test('a shell without the sendNow channel (browser preview / old preload) falls back', () => {
     expect(canSteerRunningTurn({ ...base, hasSendNowApi: false })).toBe(false)
   })
+
+  test('a draft referencing @conv: conversations falls back to the queue (ADR-41)', () => {
+    expect(canSteerRunningTurn({ ...base, text: 'compare with @conv:abc123' })).toBe(false)
+  })
 })
 
 describe('canSteerQueuedMessage (ADR-30 queue Send now)', () => {

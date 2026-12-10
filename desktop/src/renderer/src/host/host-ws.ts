@@ -650,6 +650,8 @@ export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
         reasoningEffort?: string
       }
       content?: Array<{ type: 'image'; image: string; mediaType: string }>
+      /** ADR-41: conversation ids referenced with `@conv:` this turn. */
+      referencedTaskIds?: string[]
     }) => call('runPrompt', payload),
     /** ADR-30 "Send now" mid-turn steering (WS transport mirrors the preload). */
     sendNow: (payload: { text: string; taskId?: string }) =>

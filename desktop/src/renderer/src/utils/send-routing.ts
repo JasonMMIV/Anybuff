@@ -43,6 +43,9 @@ export function canSteerRunningTurn(input: SteerGateInput): boolean {
   if (input.interviewWrap) return false
   if (input.bashContext && input.bashContext.length > 0) return false
   if (input.attachmentCount > 0) return false
+  // ADR-41: `@conv:` refs carry a reference block + host-side allowlist that a
+  // verbatim steer cannot deliver — such drafts always queue.
+  if (/@conv:[a-z0-9_-]+/i.test(text)) return false
   if (text.startsWith('!')) return false
   if (text.startsWith('/')) return false
   return input.hasSendNowApi
