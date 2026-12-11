@@ -15,6 +15,7 @@ import {
 } from './Icons'
 import type { PartialTabSelection } from '../utils/tab-selection'
 import { timeAgo } from '../utils/time-ago'
+import { taskTitle } from '../utils/task-title'
 
 export interface SearchResult {
   index: number
@@ -30,6 +31,8 @@ export interface SearchResult {
 export interface TaskRecord {
   id: string
   prompt: string
+  /** Display title; absent → prompt fallback. */
+  title?: string
   createdAt: number
   updatedAt?: number
   messages?: unknown[]
@@ -310,7 +313,7 @@ export default function Sidebar(props: SidebarProps) {
                             if (e.key === 'Enter') {
                               e.preventDefault()
                               const trimmed = editingText.trim()
-                              if (trimmed && trimmed !== t.prompt) {
+                              if (trimmed && trimmed !== taskTitle(t)) {
                                 props.onRenameTask?.(p, t, trimmed)
                               }
                               setEditingTaskId(null)
@@ -321,7 +324,7 @@ export default function Sidebar(props: SidebarProps) {
                           }}
                           onBlur={() => {
                             const trimmed = editingText.trim()
-                            if (trimmed && trimmed !== t.prompt) {
+                            if (trimmed && trimmed !== taskTitle(t)) {
                               props.onRenameTask?.(p, t, trimmed)
                             }
                             setEditingTaskId(null)
@@ -353,12 +356,12 @@ export default function Sidebar(props: SidebarProps) {
                           const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8)
                           setContextMenu({ x, y, project: p, task: t })
                         }}
-                        title={`${t.prompt}\n${new Date(t.updatedAt ?? t.createdAt).toLocaleString()}`}
+                        title={`${taskTitle(t)}\n${new Date(t.updatedAt ?? t.createdAt).toLocaleString()}`}
                       >
                         {props.runningTaskIds?.has(t.id) ? (
                           <span className="spinner-ring task-running-spinner" />
                         ) : null}
-                        <span className="task-text">{t.prompt}</span>
+                        <span className="task-text">{taskTitle(t)}</span>
                         <span className="task-time">{timeAgo(t.updatedAt ?? t.createdAt, nowTick)}</span>
                         <button
                           type="button"
@@ -417,7 +420,7 @@ export default function Sidebar(props: SidebarProps) {
               const { task } = contextMenu
               setContextMenu(null)
               setEditingTaskId(task.id)
-              setEditingText(task.prompt)
+              setEditingText(taskTitle(task))
             }}
           >
             <EditIcon size={14} />
@@ -496,7 +499,7 @@ export default function Sidebar(props: SidebarProps) {
           <div className="modal confirm-modal" onClick={(e) => e.stopPropagation()}>
             <h2>Delete conversation?</h2>
             <p className="hint">
-              Are you sure you want to delete &ldquo;{confirmDeleteTask.task.prompt}&rdquo;? This will permanently remove this conversation.
+              Are you sure you want to delete &ldquo;{taskTitle(confirmDeleteTask.task)}&rdquo;? This will permanently remove this conversation.
             </p>
             <div className="modal-actions">
               <button className="btn" onClick={() => setConfirmDeleteTask(null)}>

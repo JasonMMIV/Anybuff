@@ -243,3 +243,5 @@ export {
   promptAiSdkStream,
   promptAiSdkStructured,
 } from './impl/llm'
+export { generateUtilityText } from './impl/utility-text'
+export type { UtilityTextOptions } from './impl/utility-text'

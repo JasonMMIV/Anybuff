@@ -620,6 +620,7 @@ export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
     touchProject: (cwd: string) => call('touchProject', cwd),
     deleteTask: (taskId: string) => call('deleteTask', taskId),
     renameTask: (payload: { taskId: string; newPrompt: string }) => call('renameTask', payload),
+    generateTaskTitle: (taskId: string) => call('generateTaskTitle', taskId),
     removeProject: (projectPath: string) => call('removeProject', projectPath),
     getTaskView: (taskId: string) => call('getTaskView', taskId),
     setTaskSelection: (payload: {

@@ -137,6 +137,7 @@ import type { TreeNode } from './components/FileTree'
 import FilePreviewModal from './components/FilePreviewModal'
 import { recordToolOutputForTrial, logPickOutcome } from './utils/trial-counter'
 import { hasOverlayBackLayer, popOverlayBackLayer } from './host/overlay-back-stack'
+import { capTaskTitle, collectTitleBackfillCandidates, taskTitle } from './utils/task-title'
 import type { UiEvent } from '../../preload'
 
 interface UiSettings {
@@ -700,6 +701,14 @@ export default function App() {
   // #17 保險絲: per-run step cap (0 = SDK default) + cost mode — persisted via settings.
   const [maxAgentSteps, setMaxAgentSteps] = useState(0)
   const [costMode, setCostMode] = useState<'normal' | 'max' | 'lite'>('normal')
+  const [titleBackfill, setTitleBackfill] = useState<{
+    running: boolean
+    total: number
+    done: number
+    generated: number
+    kept: number
+    failed: number
+  } | null>(null)
   // #20/ADR-23 agents offered by the @-mention menu — the current MODE root's
   // spawnable agents (.agents/ locals included). Picking one only inserts
   // `@id ` into the draft; the root never changes (upstream semantics).
@@ -719,7 +728,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [followupsByTask, setFollowupsByTask] = useState<Record<string, FollowupItem[]>>({})
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
-  const [historyTask, setHistoryTask] = useState<{ id: string; prompt: string } | null>(null)
+  const [historyTask, setHistoryTask] = useState<{ id: string; title: string } | null>(null)
   const [historyResults, setHistoryResults] = useState<SearchResult[]>([])
   const [pendingJump, setPendingJump] = useState<{ taskId?: string; index: number } | null>(null)
   const [pendingRevert, setPendingRevert] = useState<{ files: string[]; lastUserIdx: number; lastUserText: string } | null>(null)
@@ -1115,6 +1124,13 @@ export default function App() {
   const accumulatedFileChangesRef = useRef<FileChange[]>([])
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+  // Late-bound refresh for the global `task_title` event (the event effect is
+  // registered before refreshProjects is declared).
+  const refreshProjectsRef = useRef<() => void>(() => {})
+  const titleBackfillCancelRef = useRef(false)
+  // Synchronous guard: state updates are async, so a double click could
+  // otherwise start two runners before `running` renders.
+  const titleBackfillRunningRef = useRef(false)
   // #17: mirrors for stable callbacks without widening dep lists.
   const maxAgentStepsRef = useRef(maxAgentSteps)
   maxAgentStepsRef.current = maxAgentSteps
@@ -1706,9 +1722,16 @@ export default function App() {
         if (tab?.title) return tab.title
         for (const project of projectsRef.current) {
           const task = project.tasks.find((t) => t.id === taskId)
-          if (task?.prompt) return task.prompt
+          if (task) return taskTitle(task)
         }
         return undefined
+      }
+
+      // A generated title lands after the run settled; refresh the sidebar so
+      // the row and any matching tab pick it up without reopening anything.
+      if (event.type === 'task_title') {
+        refreshProjectsRef.current()
+        return
       }
 
       // The Files tree follows the working tree across background runs too, so
@@ -2146,6 +2169,7 @@ export default function App() {
     if (isPreview) return
     void window.AnyBuff.listProjects().then((p) => setProjects(p as ProjectRecord[]))
   }, [isPreview])
+  refreshProjectsRef.current = refreshProjects
 
   const openAgentWizard = useCallback(() => {
     // On the zero-tab home the active tab has no project (`cwd` is null); fall
@@ -2289,13 +2313,78 @@ export default function App() {
           taskId: task.id,
           projectPath: project.path,
           projectName: project.name,
-          title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+          title: tabTitleFromPrompt(taskTitle(task), 'Untitled'),
           updatedAt: task.updatedAt ?? task.createdAt
         })
       }
     }
     return out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
   }, [projects])
+
+  // Title-less conversations that the Settings backfill can process. Running
+  // tasks are excluded so an active first turn can finish and auto-name itself
+  // instead of being named from a partial transcript.
+  const titleBackfillCandidates = useMemo(
+    () => collectTitleBackfillCandidates(projects, runningTaskIds),
+    [projects, runningTaskIds],
+  )
+
+  const runTitleBackfill = useCallback(async () => {
+    if (titleBackfillRunningRef.current) return
+    if (isPreview || typeof window.AnyBuff?.generateTaskTitle !== 'function') return
+    const taskIds = titleBackfillCandidates
+    if (taskIds.length === 0) return
+    titleBackfillRunningRef.current = true
+    titleBackfillCancelRef.current = false
+    const tally = { generated: 0, kept: 0, failed: 0 }
+    setTitleBackfill({ running: true, total: taskIds.length, done: 0, ...tally })
+    let cursor = 0
+    const worker = async () => {
+      while (!titleBackfillCancelRef.current) {
+        const index = cursor
+        cursor += 1
+        if (index >= taskIds.length) return
+        const taskId = taskIds[index]
+        let outcome = 'failed'
+        try {
+          const res = (await window.AnyBuff.generateTaskTitle(taskId)) as
+            | { ok?: boolean; outcome?: string }
+            | undefined
+          outcome = res?.outcome ?? (res?.ok ? 'generated' : 'failed')
+        } catch {
+          outcome = 'failed'
+        }
+        if (outcome === 'generated') tally.generated += 1
+        else if (
+          outcome === 'legacy-rename' ||
+          outcome === 'no-text' ||
+          outcome === 'already-titled'
+        ) {
+          tally.kept += 1
+        } else if (outcome !== 'in-flight' && outcome !== 'missing') {
+          // A task deleted mid-batch is skipped, not a failure (the candidate
+          // list is recomputed from the refreshed projects).
+          tally.failed += 1
+        }
+        setTitleBackfill((prev) =>
+          prev ? { ...prev, done: prev.done + 1, ...tally } : prev,
+        )
+      }
+    }
+    try {
+      await Promise.all([worker(), worker()])
+    } finally {
+      titleBackfillRunningRef.current = false
+      setTitleBackfill((prev) => (prev ? { ...prev, running: false, ...tally } : prev))
+      refreshProjects()
+      const summary = `Generated ${tally.generated} · Kept ${tally.kept} · Failed ${tally.failed}`
+      setNotice(titleBackfillCancelRef.current ? `Cancelled — ${summary}` : summary)
+    }
+  }, [isPreview, titleBackfillCandidates, refreshProjects])
+
+  const cancelTitleBackfill = useCallback(() => {
+    titleBackfillCancelRef.current = true
+  }, [])
 
   // Compose final prompt: resolve @ files, /skills, and attachments
   const buildFinalPrompt = useCallback(
@@ -4149,7 +4238,7 @@ export default function App() {
                   kind: msg.kind === 'user' ? 'Msg' : 'AI',
                   text: snippet,
                   taskId: t.id,
-                  taskPrompt: t.prompt,
+                  taskPrompt: taskTitle(t),
                   projectPath: proj.path,
                   projectName: proj.name,
                   key: `prev-hist-${t.id}-${idx}`
@@ -4213,7 +4302,7 @@ export default function App() {
             kind: item.kind === 'user' ? 'Msg' : 'AI',
             text: snippet,
             taskId: currentTaskRef.current ?? undefined,
-            taskPrompt: historyTask?.prompt ?? undefined,
+            taskPrompt: historyTask?.title ?? undefined,
             projectPath: cwd ?? undefined,
             projectName: projectName || undefined,
             key: `current-${i}`
@@ -4317,12 +4406,12 @@ export default function App() {
       if (isPreview) {
         setViewTask(task.id)
         setChatItems((task.messages ?? []) as ChatItem[])
-        setHistoryTask({ id: task.id, prompt: task.prompt })
+        setHistoryTask({ id: task.id, title: taskTitle(task) })
         // No setPrompt('') — the draft-sync effect restores this
         // conversation's saved draft (and stashes the previous view's text).
         return
       }
-      setHistoryTask({ id: task.id, prompt: task.prompt })
+      setHistoryTask({ id: task.id, title: taskTitle(task) })
       try {
         // Re-attach = load the full snapshot (transcript + status + resume info)
         // from the main-process session store. The event gate opens only AFTER
@@ -4540,7 +4629,7 @@ export default function App() {
             id: MOBILE_TAB_ID,
             taskId: task.id,
             projectPath: project.path,
-            title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+            title: tabTitleFromPrompt(taskTitle(task), 'Untitled'),
             selection: task.selection
           }
         ]
@@ -4577,7 +4666,7 @@ export default function App() {
         const replaced = replaceDraftTabWithTask(workspaceTabsRef.current, activeTab.id, {
           taskId: task.id,
           projectPath: project.path,
-          title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+          title: tabTitleFromPrompt(taskTitle(task), 'Untitled'),
           selection: task.selection,
         })
         if (replaced) {
@@ -4594,7 +4683,7 @@ export default function App() {
           id,
           taskId: task.id,
           projectPath: project.path,
-          title: tabTitleFromPrompt(task.prompt, 'Untitled'),
+          title: tabTitleFromPrompt(taskTitle(task), 'Untitled'),
           selection: task.selection
         }
       ]
@@ -4759,7 +4848,7 @@ export default function App() {
         if (!project) return tab
         const task = project.tasks.find((t) => t.id === tab.taskId)
         if (!task) return tab
-        const title = tabTitleFromPrompt(task.prompt, tab.title)
+        const title = tabTitleFromPrompt(taskTitle(task), tab.title)
         if (title === tab.title && project.path === tab.projectPath) return tab
         changed = true
         return { ...tab, title, projectPath: project.path }
@@ -4770,26 +4859,31 @@ export default function App() {
 
   const onRenameTask = useCallback(
     async (project: ProjectRecord, task: TaskRecord, newPrompt: string) => {
-      if (!newPrompt || newPrompt === task.prompt) return
+      const rawTitle = newPrompt.trim()
+      if (!rawTitle || rawTitle === taskTitle(task)) return
+      // Match the host's 120-char store cap so the optimistic row never shows a
+      // longer title than the next refresh will.
+      const nextTitle = capTaskTitle(rawTitle)
+      if (!nextTitle) return
       if (!isPreview) {
-        await window.AnyBuff.renameTask({ taskId: task.id, newPrompt })
+        await window.AnyBuff.renameTask({ taskId: task.id, newPrompt: nextTitle })
       }
       setProjects((prev) =>
         prev.map((p) => {
           if (p.path !== project.path) return p
           return {
             ...p,
-            tasks: p.tasks.map((t) => (t.id === task.id ? { ...t, prompt: newPrompt } : t))
+            tasks: p.tasks.map((t) => (t.id === task.id ? { ...t, title: nextTitle } : t))
           }
         })
       )
       setWorkspaceTabs((prev) =>
         prev.map((t) =>
-          t.taskId === task.id ? { ...t, title: tabTitleFromPrompt(newPrompt, t.title) } : t
+          t.taskId === task.id ? { ...t, title: tabTitleFromPrompt(nextTitle, t.title) } : t
         )
       )
       if (historyTask?.id === task.id) {
-        setHistoryTask((prev) => (prev ? { ...prev, prompt: newPrompt } : null))
+        setHistoryTask((prev) => (prev ? { ...prev, title: nextTitle } : null))
       }
     },
     [historyTask]
@@ -4938,7 +5032,7 @@ export default function App() {
         setNotice('Nothing to export — the conversation has no content with these options.')
         return
       }
-      const defaultName = suggestExportFileName(task.prompt, project.name)
+      const defaultName = suggestExportFileName(taskTitle(task), project.name)
 
       // 3) Browser preview (no Electron shell): fall back to a client-side download.
       if (isPreview) {
@@ -5714,6 +5808,10 @@ export default function App() {
               onSelectMaxAgentSteps={onMaxAgentStepsChange}
               costMode={costMode}
               onSelectCostMode={onCostModeChange}
+              titleBackfill={titleBackfill}
+              titleBackfillCandidates={isPreview ? 0 : titleBackfillCandidates.length}
+              onRunTitleBackfill={() => void runTitleBackfill()}
+              onCancelTitleBackfill={cancelTitleBackfill}
             />
             {/* Layered over Settings (z-index 200 vs 100): closing the
                 diagnostics modal returns to the Settings → About tab that

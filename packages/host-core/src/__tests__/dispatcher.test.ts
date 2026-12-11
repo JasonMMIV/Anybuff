@@ -9,7 +9,17 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
 import { mkdtempSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { installHostEnv, createHost, CHANNELS, getOrCreateSession } from '../index'
+import {
+  installHostEnv,
+  createHost,
+  CHANNELS,
+  getOrCreateSession,
+  saveTaskTranscript,
+  dropSession,
+  findTaskRecord,
+  setTaskTitle,
+} from '../index'
+import { generateTaskTitleForTask } from '../sessions/title-generator'
 import { noEncryptionSecrets } from './helpers'
 
 const dataDir = mkdtempSync(join(tmpdir(), 'host-core-dispatch-'))
@@ -195,12 +205,127 @@ describe('task lifecycle round-trips', () => {
     expect(inner.transcript).toBeInstanceOf(Array)
   })
 
-  test('renameTask round-trips for a real task', async () => {
-    const entry = getOrCreateSession(dataDir, 'rename me', undefined)
+  test('renameTask writes the display title and preserves the prompt', async () => {
+    const entry = getOrCreateSession(dataDir, 'original prompt', undefined)
     const res = await host.dispatch('renameTask', [{ taskId: entry.taskId, newPrompt: 'renamed' }])
     expect(res.ok).toBe(true)
-    const inner = res as { ok: boolean }
-    expect(inner.ok).toBe(true)
+
+    type TaskRow = { id: string; prompt: string; title?: string; updatedAt?: number }
+    const readTask = async (taskId: string): Promise<TaskRow | undefined> => {
+      const list = (await host.dispatch('listProjects', [])) as {
+        ok: true
+        result: Array<{ tasks: TaskRow[] }>
+      }
+      return list.result.flatMap((p) => p.tasks).find((t) => t.id === taskId)
+    }
+
+    const after = await readTask(entry.taskId)
+    expect(after?.title).toBe('renamed')
+    expect(after?.prompt).toBe('original prompt')
+    expect(after?.updatedAt).toBeUndefined()
+
+    // Display titles are capped at 120 chars, still without touching updatedAt.
+    await host.dispatch('renameTask', [{ taskId: entry.taskId, newPrompt: 'x'.repeat(200) }])
+    const capped = await readTask(entry.taskId)
+    expect(capped?.title).toBe('x'.repeat(120))
+    expect(capped?.updatedAt).toBeUndefined()
+  })
+
+  test('generateTaskTitle backfills a multi-turn task and keeps the prompt', async () => {
+    const entry = getOrCreateSession(dataDir, 'First question', undefined)
+    saveTaskTranscript(entry.taskId, [
+      { kind: 'user', text: 'First question' },
+      { kind: 'assistant', text: 'First answer' },
+      { kind: 'user', text: 'Second question' },
+      { kind: 'assistant', text: 'Latest answer' },
+    ])
+    // The in-memory session was created before the transcript was written.
+    dropSession(entry.taskId)
+    const before = findTaskRecord(entry.taskId)?.task
+
+    const result = await generateTaskTitleForTask(
+      entry.taskId,
+      () => {},
+      async () => 'Backfilled title',
+    )
+    expect(result.outcome).toBe('generated')
+    const after = findTaskRecord(entry.taskId)
+    expect(after?.task.title).toBe('Backfilled title')
+    expect(after?.task.prompt).toBe('First question')
+    // `saveTaskTranscript` stamps updatedAt; the title write must not change it.
+    expect(after?.task.updatedAt).toBe(before?.updatedAt)
+  })
+
+  test('generateTaskTitle materializes a pre-P0 Rename instead of overwriting it', async () => {
+    // Simulate a legacy Rename: `prompt` is the user's name, while the real
+    // first user turn lives only in the transcript.
+    const entry = getOrCreateSession(dataDir, 'My legacy name', undefined)
+    saveTaskTranscript(entry.taskId, [
+      { kind: 'user', text: 'Original first message' },
+      { kind: 'assistant', text: 'Original answer' },
+    ])
+    dropSession(entry.taskId)
+
+    let called = false
+    const result = await generateTaskTitleForTask(
+      entry.taskId,
+      () => {},
+      async () => {
+        called = true
+        return 'Should not be used'
+      },
+    )
+    expect(result.outcome).toBe('legacy-rename')
+    expect(called).toBe(false)
+    const after = findTaskRecord(entry.taskId)
+    expect(after?.task.title).toBe('My legacy name')
+    expect(after?.task.prompt).toBe('My legacy name')
+  })
+
+  test('generateTaskTitle materializes a textless task and leaves failures unset', async () => {
+    const empty = getOrCreateSession(dataDir, 'No transcript', undefined)
+    const emptyResult = await generateTaskTitleForTask(empty.taskId, () => {}, async () => 'unused')
+    expect(emptyResult.outcome).toBe('no-text')
+    expect(findTaskRecord(empty.taskId)?.task.title).toBe('No transcript')
+
+    const failing = getOrCreateSession(dataDir, 'Failure case', undefined)
+    saveTaskTranscript(failing.taskId, [
+      { kind: 'user', text: 'Failure case' },
+      { kind: 'assistant', text: 'An answer' },
+    ])
+    dropSession(failing.taskId)
+    const failedResult = await generateTaskTitleForTask(failing.taskId, () => {}, async () => {
+      throw new Error('provider down')
+    })
+    expect(failedResult.outcome).toBe('failed')
+    // A failure must stay in the candidate set (no heuristic write).
+    expect(findTaskRecord(failing.taskId)?.task.title).toBeUndefined()
+  })
+
+  test('generateTaskTitle discards a result when the user renames mid-flight', async () => {
+    const entry = getOrCreateSession(dataDir, 'Race prompt', undefined)
+    saveTaskTranscript(entry.taskId, [
+      { kind: 'user', text: 'Race prompt' },
+      { kind: 'assistant', text: 'An answer' },
+    ])
+    dropSession(entry.taskId)
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const pending = generateTaskTitleForTask(entry.taskId, () => {}, async () => {
+      await gate
+      return 'Generated title'
+    })
+    // Let the generator reach its await, then win the race with a Rename.
+    await Promise.resolve()
+    setTaskTitle(entry.taskId, 'User title')
+    release()
+
+    const result = await pending
+    expect(result.outcome).toBe('already-titled')
+    expect(findTaskRecord(entry.taskId)?.task.title).toBe('User title')
   })
 
   test('runPrompt rejects an empty prompt without a side effect', async () => {

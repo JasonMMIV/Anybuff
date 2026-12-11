@@ -7,7 +7,7 @@
  * treats the process as having exactly one run.
  */
 
-import { startRun, abortRun, respondApproval, respondAskUser } from '../run/start-run'
+import { startRun, abortRun, respondApproval, respondAskUser, broadcastEvent } from '../run/start-run'
 import { pushSteeringMessageFor, isSteeringActive } from '../run/steering-mailbox'
 import { getRunByTaskId, listRuns } from '../run/run-registry'
 import { resolveRunAdmission } from '../run/admission'
@@ -18,6 +18,7 @@ import {
   getOrCreateSession,
 } from '../sessions/session-store'
 import { applySettingsToEnv, updateTaskSelection } from '../settings/settings'
+import { maybeGenerateConversationTitle } from '../sessions/title-generator'
 
 export interface RunPromptPayload {
   cwd: string
@@ -107,7 +108,7 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
   // await in this handler — the task record above must already be durable.
   const projectKey = await resolveProjectKey(payload.cwd)
 
-  return await startRun({
+  const result = await startRun({
     cwd: payload.cwd,
     projectKey,
     prompt: payload.prompt,
@@ -120,6 +121,16 @@ export async function runPrompt(payload: RunPromptPayload): Promise<unknown> {
     content: payload.content,
     referencedTaskIds: payload.referencedTaskIds,
   })
+
+  // One-shot title naming after the first successful turn. Fire-and-forget:
+  // it must not delay the run result or hold the run lock. The generator
+  // re-checks enabled/title/user-count/lite/in-flight internally.
+  if (result.ok && result.interrupted !== true) {
+    void maybeGenerateConversationTitle(entry.taskId, (title) =>
+      broadcastEvent({ type: 'task_title', taskId: entry.taskId, title }),
+    )
+  }
+  return result
 }
 
 /** AnyBuff:sendNow payload (ADR-30 mid-turn steering). */

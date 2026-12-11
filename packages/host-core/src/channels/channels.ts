@@ -33,6 +33,7 @@ export const CHANNELS = [
   'setTaskSelection',
   'deleteTask',
   'renameTask',
+  'generateTaskTitle',
   'removeProject',
   'trimTaskLastTurn',
   // Conversation fork (branch): copy the transcript up to a message into a new task

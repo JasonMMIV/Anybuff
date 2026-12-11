@@ -8,8 +8,12 @@
  */
 
 import { getSession } from '../sessions/session-store'
+import { conversationTitleFromPrompt, taskDisplayTitle } from '../sessions/task-title'
 import { listProjects, loadTaskTranscript, type TaskRecord } from '../settings/settings'
 import type { ConversationRef } from './types'
+
+// Re-export the moved helper so existing imports keep working.
+export { conversationTitleFromPrompt }
 
 /** Hard cap on the allowlist so the tool schema never balloons. */
 export const MAX_CONVERSATION_REFS = 20
@@ -74,17 +78,10 @@ export function collectStickyRefs(
   return refs
 }
 
-/** Readable one-line title from a task's first prompt. */
-export function conversationTitleFromPrompt(prompt: string | undefined): string {
-  const first = (prompt ?? '').split('\n')[0].trim()
-  if (!first) return 'Conversation'
-  return first.length > 120 ? `${first.slice(0, 117)}…` : first
-}
-
 function toRef(project: { path: string; name: string }, task: TaskRecord): ConversationRef {
   return {
     taskId: task.id,
-    title: conversationTitleFromPrompt(task.prompt),
+    title: taskDisplayTitle(task),
     projectPath: project.path,
     projectName: project.name,
     updatedAt: task.updatedAt ?? task.createdAt ?? 0,

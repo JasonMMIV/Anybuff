@@ -15,6 +15,7 @@ import {
   updateProviders,
   updateAgentRouting,
   updateRunGuardrails,
+  setTitleSettings,
   saveSearchApiKey,
   isWebSearchProviderId,
   setWebSearchProvider,
@@ -61,6 +62,10 @@ export interface SaveSettingsPayload {
   /** #17 per-run step cap (0 = SDK default) + cost mode flag. */
   maxAgentSteps?: number
   costMode?: RunCostMode
+  /** LLM conversation titles (Settings → General). Omitted = untouched. */
+  titleGenerationEnabled?: boolean
+  /** `${providerId}/${model}`; null clears back to same-as-conversation. */
+  titleModel?: string | null
 }
 
 /**
@@ -153,6 +158,9 @@ export async function saveSettings(payload: SaveSettingsPayload): Promise<unknow
   if (typeof payload.globalSkillsEnabled === 'boolean') setGlobalSkillsEnabled(payload.globalSkillsEnabled)
   if (payload.maxAgentSteps !== undefined || payload.costMode !== undefined) {
     updateRunGuardrails(payload.maxAgentSteps ?? 0, payload.costMode ?? 'normal')
+  }
+  if (payload.titleGenerationEnabled !== undefined || payload.titleModel !== undefined) {
+    setTitleSettings({ enabled: payload.titleGenerationEnabled, model: payload.titleModel })
   }
   if (payload.searchApiKeys) {
     for (const [provider, key] of Object.entries(payload.searchApiKeys)) {

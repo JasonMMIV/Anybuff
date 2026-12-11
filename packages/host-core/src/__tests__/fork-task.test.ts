@@ -106,6 +106,14 @@ function taskPrompt(taskId: string): string | undefined {
   return undefined
 }
 
+function taskTitleOf(taskId: string): string | undefined {
+  for (const project of listProjects()) {
+    const task = project.tasks.find((t) => t.id === taskId)
+    if (task) return task.title
+  }
+  return undefined
+}
+
 describe('forkSession', () => {
   test('clones the transcript through the clicked assistant turn', () => {
     const taskId = 'fork-source-1'
@@ -138,6 +146,7 @@ describe('forkSession', () => {
     const project = listProjects().find((p) => p.path === PROJECT)
     expect(project?.tasks.some((t) => t.id === res.taskId)).toBe(true)
     expect(taskPrompt(res.taskId)).toBe('Fork me please (fork)')
+    expect(taskTitleOf(res.taskId)).toBe('Fork me please (fork)')
   })
 
   test('keeps the turn’s trailing file-changes row but never the next turn', () => {

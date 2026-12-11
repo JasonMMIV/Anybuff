@@ -558,6 +558,18 @@ interface Props {
   onSelectMaxAgentSteps?: (steps: number) => void
   costMode?: 'normal' | 'max' | 'lite'
   onSelectCostMode?: (mode: 'normal' | 'max' | 'lite') => void
+  /** One-shot backfill over title-less conversations (null = idle/never run). */
+  titleBackfill?: {
+    running: boolean
+    total: number
+    done: number
+    generated: number
+    kept: number
+    failed: number
+  } | null
+  titleBackfillCandidates?: number
+  onRunTitleBackfill?: () => void
+  onCancelTitleBackfill?: () => void
 }
 
 const COLOR_THEMES: { id: ColorTheme; label: string; previewColor: string; description: string }[] = [
@@ -671,7 +683,11 @@ export default function SettingsModal({
   maxAgentSteps = 0,
   onSelectMaxAgentSteps,
   costMode = 'normal',
-  onSelectCostMode
+  onSelectCostMode,
+  titleBackfill = null,
+  titleBackfillCandidates = 0,
+  onRunTitleBackfill,
+  onCancelTitleBackfill
 }: Props) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'general')
   const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false)
@@ -712,6 +728,23 @@ export default function SettingsModal({
   const [activeModel, setActiveModel] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('default'); const [reasoningLadders, setReasoningLadders] = useState<Record<string, string[]>>({})
   const [approvalMode, setApprovalMode] = useState<'balanced' | 'strict' | 'allow-all'>('balanced')
+  const [titleGenerationEnabled, setTitleGenerationEnabled] = useState(true)
+  /** Empty = same as the conversation's own model. */
+  const [titleModel, setTitleModel] = useState('')
+  const titleModelOptions = useMemo(() => {
+    const options = [{ value: '', label: 'Same as conversation' }]
+    for (const provider of providers) {
+      for (const model of provider.models ?? []) {
+        options.push({ value: `${provider.id}/${model}`, label: `${provider.label} — ${model}` })
+      }
+    }
+    // Preserve a persisted route whose model was removed from the provider
+    // list; saving it again would silently reset the choice.
+    if (titleModel && !options.some((option) => option.value === titleModel)) {
+      options.push({ value: titleModel, label: titleModel })
+    }
+    return options
+  }, [providers, titleModel])
   const [agentRouting, setAgentRouting] = useState<Record<string, { model: string; reasoningEffort: string }>>({})
   const [allAgentIds, setAllAgentIds] = useState<string[]>([])
   const [routeDraftAgent, setRouteDraftAgent] = useState('')
@@ -925,6 +958,8 @@ export default function SettingsModal({
           webSearchHasKey?: Record<string, boolean>
           globalSkillsEnabled?: boolean
           globalSkillsEditable?: boolean
+          titleGenerationEnabled?: boolean
+          titleModel?: string
         }
         agentIds?: string[]
       }
@@ -947,6 +982,8 @@ export default function SettingsModal({
       setWebSearchHasKey(s?.webSearchHasKey ?? {})
       setGlobalSkillsEnabled(s?.globalSkillsEnabled ?? true)
       setGlobalSkillsEditable(s?.globalSkillsEditable ?? false)
+      setTitleGenerationEnabled(s?.titleGenerationEnabled ?? true)
+      setTitleModel(s?.titleModel ?? '')
       setAllAgentIds(state.agentIds ?? [])
       setCwd((state as { cwd?: string }).cwd ?? '')
       if ((state as { cwd?: string }).cwd) {
@@ -1081,6 +1118,8 @@ export default function SettingsModal({
         // Skills plan R3: must be echoed on EVERY save or the toggle silently
         // resets to the default (MC-0 save-payload race lesson).
         globalSkillsEnabled,
+        titleGenerationEnabled,
+        titleModel: titleModel.trim() ? titleModel : null,
         searchApiKeys: channelSearchKeys,
         deleteSearchKeys
       })) as {
@@ -1117,7 +1156,7 @@ export default function SettingsModal({
       console.error('Settings auto-save failed:', err)
       setError(`Save failed: ${message}`)
     }
-  }, [isLoaded, providers, activeModel, reasoningEffort, approvalMode, apiKeys, deleteKeys, agentRouting, webSearchProvider, globalSkillsEnabled, searchApiKeys, deleteSearchKeys, onSaved])
+  }, [isLoaded, providers, activeModel, reasoningEffort, approvalMode, apiKeys, deleteKeys, agentRouting, webSearchProvider, globalSkillsEnabled, titleGenerationEnabled, titleModel, searchApiKeys, deleteSearchKeys, onSaved])
 
   const isInitialMount = useRef(true)
   useEffect(() => {
@@ -2985,6 +3024,72 @@ export default function SettingsModal({
                   />
                   <p className="hint">Trade-off between thoroughness and token spend. Applies when no explicit @agent is picked; picked agents keep their own shape.</p>
                 </div>
+
+                <div className="settings-field-group">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <label className="settings-field-label" style={{ margin: 0 }}>AI Conversation Titles</label>
+                    <label
+                      className="mcp-server-toggle"
+                      title={titleGenerationEnabled ? 'Disable generated titles' : 'Generate titles for new conversations'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={titleGenerationEnabled}
+                        onChange={(e) => setTitleGenerationEnabled(e.target.checked)}
+                      />
+                      <span className="mcp-toggle-track" />
+                    </label>
+                  </div>
+                  <p className="hint">
+                    Generate a short title after each new conversation's first successful reply. Titles stay editable with Rename.
+                  </p>
+                  {titleGenerationEnabled && (
+                    <div style={{ marginTop: 10 }}>
+                      <label className="settings-field-label">Title Model</label>
+                      <CustomSelect
+                        value={titleModel}
+                        onChange={(value) => setTitleModel(value)}
+                        fullWidth
+                        options={titleModelOptions}
+                      />
+                      <p className="hint">
+                        Defaults to the conversation's own model, so its first message stays with the provider you chose. Picking another provider sends that message and the reply there.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {(titleBackfill?.running || (titleGenerationEnabled && titleBackfillCandidates > 0)) && (
+                  <div className="settings-field-group">
+                    <label className="settings-field-label">Generate Missing Titles</label>
+                    {titleBackfill?.running ? (
+                      <>
+                        <p className="hint">
+                          Generating {titleBackfill.done} of {titleBackfill.total}…
+                        </p>
+                        <button type="button" className="btn" onClick={onCancelTitleBackfill}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <p className="hint">
+                          {titleBackfillCandidates} {titleBackfillCandidates === 1 ? 'conversation does' : 'conversations do'} not have a generated title yet. Includes conversations from before this feature, interrupted runs, and failed generations. Manually renamed conversations are kept as-is.
+                        </p>
+                        <button type="button" className="btn" onClick={onRunTitleBackfill}>
+                          Generate titles
+                        </button>
+                        {titleBackfill &&
+                          titleBackfill.generated + titleBackfill.kept + titleBackfill.failed > 0 && (
+                            <p className="hint">
+                              Last run: Generated {titleBackfill.generated} · Kept{' '}
+                              {titleBackfill.kept} · Failed {titleBackfill.failed}
+                            </p>
+                          )}
+                      </>
+                    )}
+                  </div>
+                )}
 
                 <div className="settings-field-group">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>

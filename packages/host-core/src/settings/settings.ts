@@ -1,4 +1,5 @@
 import { writeFileAtomic } from '../files/atomic-write'
+import { taskDisplayTitle } from '../sessions/task-title'
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { McpServerRecord, McpServerOverride } from '../mcp/mcp-settings'
@@ -136,7 +137,10 @@ export interface TaskSelection {
 
 export interface TaskRecord {
   id: string
+  /** Immutable original first message (≤300 chars). */
   prompt: string
+  /** Display title (LLM or user rename); `prompt` stays the immutable original message. */
+  title?: string
   createdAt: number
   updatedAt?: number
   /** Durable mode/model/reasoning choice for this conversation. */
@@ -220,6 +224,10 @@ export interface AppSettings {
   reasoningLadders: Record<string, string[]>
   /** ADR-31: models.dev online refresh (default true). */
   modelCatalogOnline: boolean
+  /** LLM conversation titles for new conversations (default true). */
+  titleGenerationEnabled: boolean
+  /** `${providerId}/${model}`; absent = same as the conversation's model. */
+  titleModel?: string
 }
 
 const SETTINGS_FILE = 'AnyBuff-app-settings.json'
@@ -252,6 +260,10 @@ interface PersistedSettings {
    * this field preserves across regenerations.
    */
   modelCatalogOnline?: boolean
+  /** LLM conversation titles (absent = legacy → true). */
+  titleGenerationEnabled?: boolean
+  /** `${providerId}/${model}`; absent = same as the conversation's model. */
+  titleModel?: string
 }
 
 const DEFAULT_PROVIDERS: ProviderConfig[] = [
@@ -360,7 +372,8 @@ function defaultSettings(): PersistedSettings {
     webSearchProvider: 'firecrawl',
     globalSkillsEnabled: true,
     maxAgentSteps: 0,
-    costMode: 'normal'
+    costMode: 'normal',
+    titleGenerationEnabled: true
   }
 }
 
@@ -422,6 +435,13 @@ export function loadSettings(): PersistedSettings {
     // ADR-31: catalog online flag (advanced config; absent = true).
     if (typeof parsed.modelCatalogOnline === 'boolean') {
       base.modelCatalogOnline = parsed.modelCatalogOnline
+    }
+    // LLM conversation titles (default ON; explicit boolean wins).
+    if (typeof parsed.titleGenerationEnabled === 'boolean') {
+      base.titleGenerationEnabled = parsed.titleGenerationEnabled
+    }
+    if (typeof parsed.titleModel === 'string' && parsed.titleModel.trim()) {
+      base.titleModel = parsed.titleModel.trim()
     }
     // #17 run guardrails (clamped so a corrupt settings file can never send
     // a runaway or negative step cap into the SDK).
@@ -797,6 +817,8 @@ export function getAppSettings(): AppSettings {
     maxAgentSteps: s.maxAgentSteps ?? 0,
     costMode: s.costMode ?? 'normal',
     modelCatalogOnline: s.modelCatalogOnline !== false,
+    titleGenerationEnabled: s.titleGenerationEnabled !== false,
+    titleModel: s.titleModel,
     reasoningLadders: buildReasoningLadders(s.providers),
     webSearchHasKey: Object.fromEntries(
       WEB_SEARCH_PROVIDER_IDS.map((id) => [
@@ -960,6 +982,53 @@ export function updateRunGuardrails(maxAgentSteps: number, costMode: RunCostMode
   s.maxAgentSteps = steps <= 0 ? 0 : Math.min(steps, 1_000)
   s.costMode = costMode === 'max' || costMode === 'lite' ? costMode : 'normal'
   saveSettings(s)
+}
+
+/**
+ * Merge the conversation-title settings. Omitted fields are untouched (the
+ * renderer's guardrail saves never reset them); `model: null`/empty clears the
+ * override back to `same as conversation`. Invalid routes are ignored and the
+ * previous value is preserved.
+ */
+export function setTitleSettings(patch: { enabled?: boolean; model?: string | null }): void {
+  const s = loadSettings()
+  let changed = false
+
+  if (typeof patch.enabled === 'boolean' && s.titleGenerationEnabled !== patch.enabled) {
+    s.titleGenerationEnabled = patch.enabled
+    changed = true
+  }
+
+  if (patch.model === null) {
+    if (s.titleModel !== undefined) {
+      delete s.titleModel
+      changed = true
+    }
+  } else if (typeof patch.model === 'string') {
+    const model = patch.model.trim()
+    if (!model) {
+      if (s.titleModel !== undefined) {
+        delete s.titleModel
+        changed = true
+      }
+    } else {
+      const slash = model.indexOf('/')
+      const providerId = slash > 0 ? model.slice(0, slash) : ''
+      const modelId = slash > 0 ? model.slice(slash + 1) : ''
+      // Only accept a route whose provider still exists; a model removed from
+      // the provider's list is left to the generator's own fallback.
+      if (providerId && modelId && s.providers.some((p) => p.id === providerId)) {
+        if (s.titleModel !== model) {
+          s.titleModel = model
+          changed = true
+        }
+      }
+    }
+  }
+
+  // Settings auto-saves every debounce; skip the second atomic write when the
+  // title fields did not actually change.
+  if (changed) saveSettings(s)
 }
 
 export function saveCwd(cwd: string): void {
@@ -1884,24 +1953,31 @@ export function deleteTask(taskId: string): void {
   }
 }
 
-/** Rename a task's prompt in history. */
+/** Rename a task's display title. The original `prompt` is immutable. */
 export function renameTask(taskId: string, newPrompt: string): boolean {
-  if (!isValidTaskId(taskId) || !newPrompt.trim()) return false
+  return setTaskTitle(taskId, newPrompt)
+}
+
+/**
+ * Write a task's display title. `prompt` stays the immutable original message,
+ * and `updatedAt` is deliberately untouched (background title work must not
+ * reshuffle the sidebar).
+ */
+export function setTaskTitle(taskId: string, title: string): boolean {
+  if (!isValidTaskId(taskId)) return false
+  const next = (typeof title === 'string' ? title : '').trim().slice(0, 120)
+  if (!next) return false
   const s = loadSettings()
   s.projects = s.projects ?? []
-  let found = false
   for (const p of s.projects) {
     const t = p.tasks.find((task) => task.id === taskId)
-    if (t) {
-      t.prompt = newPrompt.trim()
-      found = true
-      break
-    }
-  }
-  if (found) {
+    if (!t) continue
+    if (t.title === next) return true
+    t.title = next
     saveSettings(s)
+    return true
   }
-  return found
+  return false
 }
 
 export type MoveTaskResult =
@@ -2160,7 +2236,7 @@ export async function searchHistory(query: string): Promise<HistorySearchResult[
           (start > 0 ? '...' : '') + text.slice(start, start + 100) + (start + 100 < text.length ? '...' : '')
         results.push({
           taskId: task.id,
-          taskPrompt: task.prompt,
+          taskPrompt: taskDisplayTitle(task),
           projectPath: project.path,
           projectName: project.name,
           messageIndex: idx,

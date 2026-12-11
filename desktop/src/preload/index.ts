@@ -169,6 +169,9 @@ const api = {
   deleteTask: (taskId: string) => ipcRenderer.invoke('AnyBuff:deleteTask', taskId),
   renameTask: (payload: { taskId: string; newPrompt: string }) =>
     ipcRenderer.invoke('AnyBuff:renameTask', payload),
+  /** One-task title backfill (Settings → Generate missing titles). */
+  generateTaskTitle: (taskId: string) =>
+    ipcRenderer.invoke('AnyBuff:generateTaskTitle', taskId),
   removeProject: (projectPath: string) => ipcRenderer.invoke('AnyBuff:removeProject', projectPath),
   /** Full snapshot of a conversation (transcript + status + resume info). */
   getTaskView: (taskId: string) => ipcRenderer.invoke('AnyBuff:getTaskView', taskId),

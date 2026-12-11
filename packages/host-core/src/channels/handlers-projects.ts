@@ -28,7 +28,8 @@ import {
   updateSessionCwd,
 } from '../sessions/session-store'
 import { getAppSettings } from '../settings/settings'
-import { AGENT_ID_FOR_MODE, resolveRoutedModelForRun } from '../run/start-run'
+import { AGENT_ID_FOR_MODE, resolveRoutedModelForRun, broadcastEvent } from '../run/start-run'
+import { generateTaskTitleForTask } from '../sessions/title-generator'
 import { resolveEffectiveContextWindow } from '@codebuff/sdk'
 import type { UIAgentMode } from '../contracts/types'
 
@@ -102,6 +103,38 @@ export function renameTask(payload: { taskId: string; newPrompt: string }): unkn
   }
   const ok = renameTaskFn(payload.taskId, payload.newPrompt)
   return { ok }
+}
+
+/**
+ * AnyBuff:generateTaskTitle — one-task backfill primitive. No UI/menu entry:
+ * the Settings runner calls it once per title-less conversation.
+ */
+export async function generateTaskTitle(taskId: string): Promise<unknown> {
+  if (!taskId || typeof taskId !== 'string') {
+    return { ok: false, outcome: 'missing', error: 'Missing taskId' }
+  }
+  const result = await generateTaskTitleForTask(taskId, (title) =>
+    broadcastEvent({ type: 'task_title', taskId, title }),
+  )
+  if (result.outcome === 'generated') {
+    return { ok: true, outcome: result.outcome, title: result.title }
+  }
+  // `ok:false` also covers successful no-ops (kept/legacy/no-text); the
+  // renderer classifies by `outcome`. `error` is still required by the channel
+  // contract for every failure-shaped envelope.
+  const messages: Record<string, string> = {
+    'already-titled': 'The conversation already has a title.',
+    'legacy-rename': 'Kept the existing manually renamed title.',
+    'no-text': 'The conversation has no text to name.',
+    'in-flight': 'Title generation is already in progress.',
+    missing: 'Conversation not found.',
+    failed: 'Title generation failed.',
+  }
+  return {
+    ok: false,
+    outcome: result.outcome,
+    error: messages[result.outcome] ?? 'Title generation failed.',
+  }
 }
 
 /** AnyBuff:removeProject */

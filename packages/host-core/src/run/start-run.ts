@@ -438,7 +438,7 @@ function hasInteractiveSink(): boolean {
   return false
 }
 
-function broadcastEvent(event: UiEvent): void {
+export function broadcastEvent(event: UiEvent): void {
   if (event.type === 'ignored') return
   // Invariant 1: every run event carries its own taskId before it reaches the
   // sink. A global fallback would let two concurrent runs steal each other's

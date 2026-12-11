@@ -10,8 +10,10 @@ import {
   makeTaskId,
   saveTaskRunState,
   saveTaskTranscript,
+  setTaskTitle,
   updateTaskSelection
 } from '../settings/settings'
+import { taskDisplayTitle } from './task-title'
 import {
   COMPACT_SKIPPED_ACTION,
   COMPACT_SKIPPED_MESSAGE,
@@ -686,10 +688,14 @@ export function trimLastTurn(taskId: string, userText: string): boolean {
 export function forkTaskTitle(base: string): string {
   const title = (typeof base === 'string' && base.trim()) || 'Conversation'
   const match = /^(.*) \(fork(?: (\d+))?\)$/.exec(title)
-  const next = match
-    ? `${match[1]} (fork ${match[2] ? Number(match[2]) + 1 : 2})`
-    : `${title} (fork)`
-  return next.slice(0, 300)
+  const suffix = match
+    ? ` (fork ${match[2] ? Number(match[2]) + 1 : 2})`
+    : ' (fork)'
+  // Strip the previous fork suffix before re-numbering; `title` is capped at
+  // 120, so keep the new suffix intact instead of slicing it off.
+  const baseTitle = match ? match[1] : title
+  const maxBase = Math.max(1, 120 - suffix.length)
+  return `${baseTitle.slice(0, maxBase).trimEnd()}${suffix}`
 }
 
 /** History message shape the fork only needs to read (role + content). */
@@ -878,7 +884,7 @@ export function forkSession(
   // Deep-clone: the source session keeps streaming into its own objects.
   const cloned = JSON.parse(JSON.stringify(transcript.slice(0, end + 1))) as TaskMessage[]
   const cwd = entry?.cwd ?? record.project.path
-  const title = forkTaskTitle(record.task.prompt)
+  const title = forkTaskTitle(taskDisplayTitle(record.task))
   const newTaskId = makeTaskId()
 
   // Files first: a failed write must not leave an empty task record behind.
@@ -900,6 +906,9 @@ export function forkSession(
   // truncated run state), so opening the fork is instant and its next turn
   // resumes with the copied context.
   getOrCreateSession(cwd, title, newTaskId)
+  // Title lock: a fork keeps the `(fork)` marker and is never auto-named.
+  // Do not drop this second write if the creation path changes.
+  setTaskTitle(newTaskId, title)
   const selection = record.task.selection
   if (selection) updateTaskSelection(newTaskId, selection)
   return { ok: true, taskId: newTaskId }

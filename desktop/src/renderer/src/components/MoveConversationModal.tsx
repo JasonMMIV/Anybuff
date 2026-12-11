@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 
 import { FolderIcon, XIcon } from './Icons'
 import type { ProjectRecord, TaskRecord } from './Sidebar'
+import { taskTitle } from '../utils/task-title'
 
 interface MoveConversationModalProps {
   task: TaskRecord
@@ -41,8 +42,9 @@ export default function MoveConversationModal({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // Host titles can be up to 300 chars; the hint stays two comfortable lines.
-  const title = task.prompt.length > 90 ? `${task.prompt.slice(0, 90)}…` : task.prompt
+  // Titles can still be long; the hint stays two comfortable lines.
+  const fullTitle = taskTitle(task)
+  const title = fullTitle.length > 90 ? `${fullTitle.slice(0, 90)}…` : fullTitle
 
   const targets = useMemo(
     () =>
