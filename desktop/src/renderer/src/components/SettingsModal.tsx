@@ -3041,7 +3041,7 @@ export default function SettingsModal({
                     </label>
                   </div>
                   <p className="hint">
-                    Generate a short title after each new conversation's first successful reply. Titles stay editable with Rename.
+                    Generate a short title after each new conversation's first successful reply.
                   </p>
                   {titleGenerationEnabled && (
                     <div style={{ marginTop: 10 }}>
