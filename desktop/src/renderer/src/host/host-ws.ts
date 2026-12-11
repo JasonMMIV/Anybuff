@@ -248,6 +248,12 @@ async function githubUpdateCheck(repo: string, currentVersion: string, apkFilter
 
 export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
   const { url, timeoutMs = 30_000, appVersion = '0.0.0-ws', native, updateRepo, updateApkFilter = false } = options
+  // Title generation is a one-shot host call with a 120s AbortSignal. The
+  // generic 60s inactivity floor would kill it while the host is still
+  // waiting (and the provider may already have billed the tokens). Give this
+  // channel enough room for the host timeout to decide first; the 30min
+  // absolute cap still catches a wedged engine.
+  const TITLE_REQUEST_TIMEOUT_MS = 150_000
 
   let seq = 0
   /**
@@ -508,7 +514,11 @@ export function createWsAnyBuff(options: WsHostOptions): AnyBuffApi {
       // re-arms the inactivity window (see onmessage); a per-request
       // ABSOLUTE 30min cap armed once still catches a wedged handler without
       // hanging forever.
-      const inactivityMs = Math.max(timeoutMs, 60_000)
+      const requestTimeoutMs =
+        channel === 'generateTaskTitle'
+          ? Math.max(timeoutMs, TITLE_REQUEST_TIMEOUT_MS)
+          : timeoutMs
+      const inactivityMs = Math.max(requestTimeoutMs, 60_000)
       const absoluteMs = 30 * 60_000
       let inactivityTimer: ReturnType<typeof setTimeout> | null = null
       let absoluteTimer: ReturnType<typeof setTimeout> | null = null

@@ -29,8 +29,13 @@ import {
   type TitleScope,
 } from './task-title'
 
-const DEFAULT_TIMEOUT_MS = 15_000
-const DEFAULT_MAX_OUTPUT_TOKENS = 1_024
+// A titled model may use native reasoning even when no effort key is sent
+// (glm-5.3-flash's seed default is `high`). The token cap bounds cost; the
+// timeout is only a circuit breaker for a wedged request, so keep it long
+// enough that a slow 2048-token completion is not aborted after paying for it.
+// These are caps, not spend — a normal title still uses only a few tokens.
+const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_MAX_OUTPUT_TOKENS = 2_048
 
 /** Tasks with a generation in flight (auto and manual share this set). */
 const inFlight = new Set<string>()
@@ -72,8 +77,11 @@ function resolveTitleModel(task: TaskRecord): string {
 
 function logFallback(taskId: string, model: string, startedAt: number, reason: unknown): void {
   const detail = reason instanceof Error ? reason.message : String(reason ?? 'unknown')
-  console.warn(
-    `[anybuff-title] task=${taskId.slice(0, 8)} model=${model || 'unset'} ms=${Date.now() - startedAt} fallback=${detail.slice(0, 160)}`,
+  // Android's ProotRunner only mirrors error-ish host lines into EngineLog;
+  // keep the word `error` in the prefix so a failed title is diagnosable from
+  // Settings → Engine log without adb.
+  console.error(
+    `[anybuff-title] error task=${taskId.slice(0, 8)} model=${model || 'unset'} ms=${Date.now() - startedAt} fallback=${detail.slice(0, 160)}`,
   )
 }
 

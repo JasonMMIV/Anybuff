@@ -12,6 +12,7 @@ import type { Logger } from '@codebuff/common/types/contracts/logger'
 
 import { promptAiSdk } from './llm'
 import { setProviderApiKeyOverrides } from './model-provider'
+import { withRunOverrides } from './run-overrides'
 
 export interface UtilityTextOptions {
   /** `${providerId}/${model}` or a bare model id routed by the provider layer. */
@@ -42,23 +43,40 @@ export async function generateUtilityText(opts: UtilityTextOptions): Promise<str
   // keys never enter process.env).
   if (opts.apiKeyOverrides) setProviderApiKeyOverrides(opts.apiKeyOverrides)
 
-  const result = await promptAiSdk({
-    apiKey: '',
-    runId: 'anybuff-title',
-    messages: [userMessage(opts.prompt)],
-    clientSessionId: 'anybuff-title',
-    fingerprintId: 'anybuff-title',
-    userInputId: 'anybuff-title',
-    model: opts.model,
-    userId: undefined,
-    chargeUser: false,
-    maxRetries: 0,
-    maxOutputTokens: opts.maxOutputTokens ?? 1024,
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
-    sendAction: () => {},
-    trackEvent: () => {},
-    logger: NOOP_LOGGER,
-  })
+  // AnyBuff: title generation must use the requested title model. Agentless
+  // requests otherwise fall back to anybuff.json's `defaultModel` (the active
+  // model), and a configured global reasoning effort would be sent too — a
+  // title needs no reasoning and a reasoning model can exhaust the 2048-token
+  // output cap / 120s timeout before emitting text. `'default'` is the host
+  // sentinel meaning "write no reasoning key" (ADR-10/32); the provider layer
+  // normalizes it to undefined before the request is built. The guard keeps an
+  // opt-in `adaptiveReasoning` from picking an effort; failover stays on the
+  // same global `failoverModels` chain as normal agent runs.
+  const result = await withRunOverrides(
+    {
+      defaultModel: opts.model,
+      defaultReasoningEffort: 'default',
+      disableAdaptiveReasoning: true,
+    },
+    () =>
+      promptAiSdk({
+        apiKey: '',
+        runId: 'anybuff-title',
+        messages: [userMessage(opts.prompt)],
+        clientSessionId: 'anybuff-title',
+        fingerprintId: 'anybuff-title',
+        userInputId: 'anybuff-title',
+        model: opts.model,
+        userId: undefined,
+        chargeUser: false,
+        maxRetries: 0,
+        maxOutputTokens: opts.maxOutputTokens ?? 2_048,
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+        sendAction: () => {},
+        trackEvent: () => {},
+        logger: NOOP_LOGGER,
+      }),
+  )
 
   if (result.aborted) return ''
   return result.value

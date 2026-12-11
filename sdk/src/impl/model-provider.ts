@@ -33,6 +33,7 @@ import {
   clampReasoningEffortToLadder,
   findVerifiedReasoningLadder,
 } from './reasoning-effort'
+import { getRunOverrides } from './run-overrides'
 import {
   catalogContextWindow,
   catalogOutputTokens,
@@ -1161,6 +1162,7 @@ export async function getModelForRequest(
   params: ModelRequestParams,
 ): Promise<ModelResult> {
   const { model, agentId, preferModelParam } = params
+  const runOverrides = getRunOverrides()
 
   if (params.apiKeyOverrides) {
     setProviderApiKeyOverrides(params.apiKeyOverrides)
@@ -1237,7 +1239,8 @@ export async function getModelForRequest(
   // clamp below, so an illegal rung can never reach the wire.
   if (
     reasoningEffort === undefined &&
-    loadedProviderConfig.config.adaptiveReasoning === true
+    loadedProviderConfig.config.adaptiveReasoning === true &&
+    !runOverrides?.disableAdaptiveReasoning
   ) {
     reasoningEffort = selectAdaptiveReasoningEffort({
       agentId,

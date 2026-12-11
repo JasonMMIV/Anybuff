@@ -2233,6 +2233,18 @@ export function recommendConfiguredModel(params: {
   )[0]
 }
 
+/**
+ * `'default'` is the host-menu sentinel ("do not request an effort"), not a
+ * wire value. RunOverrides can carry it — the utility-title path does — even
+ * though provider configs reject it. Normalize before the request layer so it
+ * can never be clamped into a real rung and sent (ADR-10/32).
+ */
+function normalizeConfiguredReasoningEffort(
+  effort: AnybuffReasoningEffort | undefined,
+): AnybuffReasoningEffort | undefined {
+  return effort === 'default' ? undefined : effort
+}
+
 export function resolveConfiguredAgentModelConfig(params: {
   agentId?: string
   model?: string
@@ -2261,13 +2273,14 @@ export function resolveConfiguredAgentModelConfig(params: {
   // resolves from matching route entries so per-model effort overrides apply.
   if (preferModelParam && model) {
     const mode = resolveModeForAgentId(agentId)
-    const reasoningEffort =
+    const reasoningEffort = normalizeConfiguredReasoningEffort(
       (mode && loadedConfig.config.modeReasoningEfforts?.[mode]) ??
-      normalizeAgentIdCandidates(agentId)
-        .map((candidate) => agentReasoningEfforts[candidate])
-        .find((effort) => effort !== undefined) ??
-      runOverrides?.defaultReasoningEffort ??
-      loadedConfig.config.defaultReasoningEffort
+        normalizeAgentIdCandidates(agentId)
+          .map((candidate) => agentReasoningEfforts[candidate])
+          .find((effort) => effort !== undefined) ??
+        runOverrides?.defaultReasoningEffort ??
+        loadedConfig.config.defaultReasoningEffort,
+    )
     return { model, reasoningEffort }
   }
 
@@ -2279,7 +2292,9 @@ export function resolveConfiguredAgentModelConfig(params: {
   if (mode && loadedConfig.config.modes?.[mode]) {
     return {
       model: loadedConfig.config.modes[mode],
-      reasoningEffort: loadedConfig.config.modeReasoningEfforts?.[mode],
+      reasoningEffort: normalizeConfiguredReasoningEffort(
+        loadedConfig.config.modeReasoningEfforts?.[mode],
+      ),
     }
   }
 
@@ -2288,7 +2303,9 @@ export function resolveConfiguredAgentModelConfig(params: {
     if (configuredModel) {
       return {
         model: configuredModel,
-        reasoningEffort: agentReasoningEfforts[candidate],
+        reasoningEffort: normalizeConfiguredReasoningEffort(
+          agentReasoningEfforts[candidate],
+        ),
       }
     }
   }
@@ -2297,8 +2314,9 @@ export function resolveConfiguredAgentModelConfig(params: {
   if (defaultModel) {
     return {
       model: defaultModel,
-      reasoningEffort:
+      reasoningEffort: normalizeConfiguredReasoningEffort(
         runOverrides?.defaultReasoningEffort ?? loadedConfig.config.defaultReasoningEffort,
+      ),
     }
   }
 

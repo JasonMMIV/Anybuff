@@ -8,6 +8,7 @@ import {
   getModelForRequest,
   selectAdaptiveReasoningEffort,
 } from '../model-provider'
+import { withRunOverrides } from '../run-overrides'
 
 /**
  * ADR-26: `adaptiveReasoning` is a strict opt-in. Declaring
@@ -120,6 +121,31 @@ describe('adaptiveReasoning is a strict opt-in (ADR-26)', () => {
         expect(await effortOf('base2')).toBe('high')
         expect(await effortOf('thinker')).toBe('high')
         expect(await effortOf('file-picker')).toBe('low')
+      },
+    )
+  })
+
+  it('utility overrides bypass adaptive picking (titles send no reasoning)', async () => {
+    // Conversation titles must stay reasoning-free even when the user opted
+    // into adaptiveReasoning globally: `'default'` is normalized to undefined
+    // (no key), and this guard stops the adaptive picker from replacing it.
+    await withConfig(
+      gatewayConfig({ declareReasoning: true, adaptiveReasoning: true }),
+      async () => {
+        await withRunOverrides(
+          {
+            defaultModel: 'test-gw/deepseek-v4-flash',
+            defaultReasoningEffort: 'default',
+            disableAdaptiveReasoning: true,
+          },
+          async () => {
+            const result = await getModelForRequest({
+              model: 'test-gw/deepseek-v4-flash',
+              agentId: undefined,
+            } as never)
+            expect(result.reasoningEffort).toBeUndefined()
+          },
+        )
       },
     )
   })

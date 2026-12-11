@@ -15,13 +15,25 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 export type RunOverrides = {
   defaultModel?: string
   defaultReasoningEffort?: string
+  /**
+   * Utility calls (conversation titles) must not let the opt-in
+   * `adaptiveReasoning` pick an effort: they send no reasoning key by design.
+   * This suppresses only the adaptive PICK, never native model reasoning.
+   */
+  disableAdaptiveReasoning?: boolean
 }
 
 const storage = new AsyncLocalStorage<RunOverrides>()
 
 /** Run `fn` with task-scoped defaults visible to every nested LLM request. */
 export function withRunOverrides<T>(overrides: RunOverrides | undefined, fn: () => T): T {
-  if (!overrides?.defaultModel && !overrides?.defaultReasoningEffort) return fn()
+  if (
+    !overrides?.defaultModel &&
+    !overrides?.defaultReasoningEffort &&
+    !overrides?.disableAdaptiveReasoning
+  ) {
+    return fn()
+  }
   return storage.run(overrides, fn)
 }
 

@@ -51,6 +51,41 @@ describe('run overrides', () => {
     })
   })
 
+  test('carry the adaptive guard through the async scope', async () => {
+    await withRunOverrides(
+      {
+        defaultModel: 'title/model',
+        defaultReasoningEffort: 'default',
+        disableAdaptiveReasoning: true,
+      },
+      async () => {
+        expect(getRunOverrides()).toEqual({
+          defaultModel: 'title/model',
+          defaultReasoningEffort: 'default',
+          disableAdaptiveReasoning: true,
+        })
+      },
+    )
+  })
+
+  test("normalize the 'default' sentinel instead of clamping it to a real effort", async () => {
+    const loaded = loadedConfig({
+      defaultModel: 'global/model',
+      defaultReasoningEffort: 'low',
+      agents: {},
+      agentReasoningEfforts: {},
+    })
+
+    await withRunOverrides(
+      { defaultModel: 'title/model', defaultReasoningEffort: 'default' },
+      async () => {
+        expect(
+          resolveConfiguredAgentModelConfig({ agentId: undefined, loadedConfig: loaded }),
+        ).toEqual({ model: 'title/model', reasoningEffort: undefined })
+      },
+    )
+  })
+
   test('do not override an explicit agent route', async () => {
     const loaded = loadedConfig({
       defaultModel: 'global/model',

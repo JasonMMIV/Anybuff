@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 
+import { getRunOverrides } from '../run-overrides'
+
 let nextResult: { aborted: boolean; value?: string } = { aborted: false, value: 'Title' }
 const calls: any[] = []
 const injected: Record<string, string>[] = []
+const overrides: any[] = []
 
 mock.module('../llm', () => ({
   promptAiSdk: async (params: any) => {
     calls.push(params)
+    overrides.push(getRunOverrides())
     return nextResult.aborted
       ? { aborted: true }
       : { aborted: false, value: nextResult.value ?? '' }
@@ -24,6 +28,7 @@ const { generateUtilityText } = await import('../utility-text')
 beforeEach(() => {
   calls.length = 0
   injected.length = 0
+  overrides.length = 0
   nextResult = { aborted: false, value: 'Title' }
 })
 
@@ -40,7 +45,7 @@ describe('generateUtilityText', () => {
     const params = calls[0]
     expect(params.model).toBe('openai/gpt-5.5')
     expect(params.maxRetries).toBe(0)
-    expect(params.maxOutputTokens).toBe(1024)
+    expect(params.maxOutputTokens).toBe(2048)
     expect(params.chargeUser).toBe(false)
     expect(params.apiKey).toBe('')
     expect(params.messages).toHaveLength(1)
@@ -50,6 +55,19 @@ describe('generateUtilityText', () => {
     // adaptive-reasoning.test.ts ("Default never sends").
     expect(params.providerOptions).toBeUndefined()
     expect(injected).toEqual([{ openai: 'key' }])
+    // The wrapper must pin the requested model and suppress the global
+    // default reasoning effort; otherwise an agentless request falls back to
+    // anybuff.json's defaultModel and inherits e.g. `max`. This is the Android
+    // title-failure regression (reasoning consumes the output cap). The
+    // global failoverModels chain stays enabled (same as agent runs).
+    expect(overrides).toEqual([
+      {
+        defaultModel: 'openai/gpt-5.5',
+        defaultReasoningEffort: 'default',
+        disableAdaptiveReasoning: true,
+      },
+    ])
+    expect(getRunOverrides()).toBeUndefined()
   })
 
   test('returns an empty string when the request is aborted', async () => {
