@@ -2,7 +2,7 @@
 
 > **狀態**：已實作（2026-12-11，ADR-42 已入冊）
 > **日期**：2026-12-11
-> **對應版本**：AnyBuff 1.16.0（待發布）
+> **對應版本**：AnyBuff 1.16.1
 > **提案 ADR**：ADR-42
 > **決策摘要**：
 > 1. 採 **完整 LLM 制**：每個新對話在第一個成功回合結束後產生 LLM 標題。
@@ -247,7 +247,8 @@ export async function generateUtilityText(opts: UtilityTextOptions): Promise<str
   - `chargeUser: false`、`maxRetries: 0`
 - 先呼叫 `setProviderApiKeyOverrides(opts.apiKeyOverrides)`（SDK 內部函式），金鑰不進 `process.env`（ADR-12）。
 - `messages: [userMessage(opts.prompt)]`（`@codebuff/common/util/messages`）。
-- `maxOutputTokens` 預設 1024；`AbortSignal.timeout(timeoutMs ?? 15_000)`。
+- `maxOutputTokens` 預設 2048；`AbortSignal.timeout(timeoutMs ?? 120_000)`。Android WS 的 `generateTaskTitle` 請求窗同步放寬到 150 秒，確保 host 的 120 秒斷路器先決定，而不是 client 先斷。
+- 以 `withRunOverrides({ defaultModel: opts.model, defaultReasoningEffort: 'default', disableAdaptiveReasoning: true })` 包住呼叫：agentless 請求原本會落到 anybuff.json 的 `defaultModel`（active model），且會繼承全域 `defaultReasoningEffort`；`'default'` 由 SDK 正規化為 `undefined`，只省略 key、不注入 `disabled`（ADR-10／32）。`disableAdaptiveReasoning` 防止使用者開啟 `adaptiveReasoning` 時又替標題選一個 effort。標題**沿用與 agent run 相同的全域 `failoverModels`**：primary 失敗時會依既有 failover 鏈嘗試備援 provider。
 - **不送任何 reasoning keys**（ADR-10：不注入 `disabled`；ADR-32：`auto` 不寫 key）。
 - `promptAiSdk` 回傳 `PromptResult<string>`：`aborted` 視為 fallback；其他錯誤往外拋，由 host 端捕捉。
 - 走 `getModelForRequest` 後即享有 BYOK 金鑰注入、provider 相容規則、reasoning wire、failover 與 pricing 邏輯。
@@ -530,7 +531,7 @@ export async function generateTaskTitle(taskId: string): Promise<unknown>
 | 標題上限 120／`updatedAt` 不動 | 與現有 UI 截斷一致；背景工作不得擾動排序。 |
 | `costMode === 'lite'` 跳過 | 只套用在自動路徑；使用者在 Settings 明確按下的補齊不受限（§5.3）。 |
 | Fork 設 `title = forkTitle` | 一行，保住 `(fork)` 標記並避免一次無意義呼叫。取捨：舊（無 `title`）task 的 fork 也固定吃 heuristic＋`(fork)`，不會被 LLM 重命名——保留 fork 標記比重命名優先。 |
-| 15 秒逾時＋`maxOutputTokens: 1024` | 有界成本；推理模型吃光輸出時自然 fallback。 |
+| 120 秒逾時＋`maxOutputTokens: 2048` | 推理模型即使不送 effort 仍可能用原生 thinking（例如 glm-5.3-flash 的 seed 預設 `high`）；1024／15 秒會先被吃光而永遠 fallback。2048 是成本上限；120 秒只是斷路器，避免慢速但有效的 2048-token 完成在付費後被 abort。 |
 
 ### 7.3 明確延後（P3+）
 
