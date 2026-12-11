@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UiEvent } from '../../../preload'
 import { parseDiff, relDiffPath, type FileDiff } from '../utils/diff-parse'
 import DiffPreviewModal from './DiffPreviewModal'
 
 interface Props {
   events: UiEvent[]
+  /** Monotonic signal bumped when the working tree may have changed. */
+  refreshSignal?: number
+  /** Panel is visible — signal refreshes only run while shown. */
+  active?: boolean
   cwd: string | null
   onOpenFile: (path: string) => void
   /** Distinguishes "no project yet" from "no tab open on the zero-tab home". */
@@ -12,6 +16,9 @@ interface Props {
 }
 
 type DiffStatus = 'loading' | 'ok' | 'empty' | 'error'
+
+/** Each refresh spawns `git diff`; coalesce a burst of signals into one run. */
+const REFRESH_DEBOUNCE_MS = 500
 
 const DEMO_DIFF = [
   'diff --git a/src/calculator.js b/src/calculator.js',
@@ -34,10 +41,14 @@ const DEMO_DIFF = [
  * The diff itself is deliberately not rendered inline — clicking a row opens
  * it in the floating preview window (DiffPreviewModal).
  */
-export default function ChangesPanel({ events, cwd, onOpenFile, hasProjects }: Props) {
+export default function ChangesPanel({ events, refreshSignal, active = true, cwd, onOpenFile, hasProjects }: Props) {
   const [diff, setDiff] = useState<FileDiff[]>([])
   const [status, setStatus] = useState<DiffStatus>('loading')
   const [previewPath, setPreviewPath] = useState<string | null>(null)
+  /** Last consumed signal — keeps mount / project switches from double-fetching. */
+  const lastSignalRef = useRef(refreshSignal ?? 0)
+  /** Previous visibility, so only the hidden→visible edge triggers a reload. */
+  const wasActiveRef = useRef(active)
 
   const refreshDiff = useCallback(() => {
     if (!cwd) return
@@ -72,14 +83,38 @@ export default function ChangesPanel({ events, cwd, onOpenFile, hasProjects }: P
     refreshDiff()
   }, [cwd, refreshDiff])
 
-  // Pick up edits made by the agent while the panel stays open. Only the most
-  // recent event matters; every tool_result / finish represents a new snapshot.
+  // Query-index / subagent events land in this array (agent tool results return
+  // before App's fallback append); the refreshSignal effect below carries file
+  // edits, while this path keeps those rarer events from going stale.
   const lastEvent = events[events.length - 1]
   useEffect(() => {
     if (lastEvent && (lastEvent.type === 'tool_result' || lastEvent.type === 'finish')) {
       refreshDiff()
     }
   }, [lastEvent, refreshDiff])
+
+  // Agent activity / revert / host reconnect: debounce a burst of signals into
+  // one `git diff`, only while this panel is actually visible. The ref keeps a
+  // mount / project switch from scheduling a duplicate fetch (the effect above
+  // already refreshed once).
+  useEffect(() => {
+    const signal = refreshSignal ?? 0
+    if (signal === lastSignalRef.current) return
+    lastSignalRef.current = signal
+    // While hidden, remember the signal but let the re-open effect below do the
+    // single catch-up fetch instead of spawning git with nobody watching.
+    if (!active) return
+    const timer = setTimeout(() => refreshDiff(), REFRESH_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [refreshSignal, active, refreshDiff])
+
+  // Re-opening the panel may reveal changes made while it was hidden.
+  useEffect(() => {
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = active
+    if (wasActive || !active) return
+    refreshDiff()
+  }, [active, refreshDiff])
 
   const previewFile = previewPath ? diff.find((f) => f.path === previewPath) ?? null : null
 

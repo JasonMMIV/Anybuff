@@ -17,6 +17,9 @@ interface RightPanelProps {
   longPressEnabled: boolean
   onOpenFile: (path: string) => void
   events: UiEvent[]
+  /** Monotonic signal: the working tree may have changed (agent edits, revert,
+   *  `!command`, host reconnect). Feeds the Files tree and the Changes list. */
+  fileStateVersion: number
   onClose?: () => void
   /** Distinguishes "no project yet" from "no tab open on the zero-tab home". */
   hasProjects?: boolean
@@ -31,7 +34,7 @@ interface RightPanelProps {
  * lists changed files; clicking one opens its diff in a floating window.
  */
 export default function RightPanel(props: RightPanelProps) {
-  const { open, tab, onTab, cwd, selectedPath, onPreviewFile, onMenuFile, longPressEnabled, onOpenFile, events, onClose, hasProjects } = props
+  const { open, tab, onTab, cwd, selectedPath, onPreviewFile, onMenuFile, longPressEnabled, onOpenFile, events, fileStateVersion, onClose, hasProjects } = props
 
   return (
     <aside className={`activity-panel right-content-panel ${open ? 'open' : 'closed'}`}>
@@ -66,6 +69,8 @@ export default function RightPanel(props: RightPanelProps) {
             onPreviewFile={onPreviewFile}
             onMenuFile={onMenuFile}
             longPressEnabled={longPressEnabled}
+            refreshSignal={fileStateVersion}
+            active={open}
           />
         </div>
       )}
@@ -76,7 +81,14 @@ export default function RightPanel(props: RightPanelProps) {
       )}
 
       {tab === 'changes' && (
-        <ChangesPanel events={events} cwd={cwd} onOpenFile={onOpenFile} hasProjects={hasProjects} />
+        <ChangesPanel
+          events={events}
+          refreshSignal={fileStateVersion}
+          active={open}
+          cwd={cwd}
+          onOpenFile={onOpenFile}
+          hasProjects={hasProjects}
+        />
       )}
     </aside>
   )

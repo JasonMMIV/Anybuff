@@ -8386,6 +8386,44 @@ select option {
   color: var(--text-2);
 }
 
+.tree-refresh {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tree-refresh:hover {
+  background: var(--bg-hover);
+  color: var(--text-0);
+}
+
+.tree-refresh:disabled {
+  cursor: default;
+}
+
+.tree-refresh .spin-icon {
+  color: var(--accent);
+}
+
+/* Android: expand the 24px control to the 44px touch floor without growing
+   the panel header (M-C1 negative-inset hit target). */
+.is-webview .tree-refresh::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
 .tree-spinner {
   width: 10px;
   height: 10px;

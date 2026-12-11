@@ -616,6 +616,10 @@ export default function App() {
   /** Programmatic nav scrolls fire onScroll too — give them an anchor grace window. */
   const navScrollUntilRef = useRef(0)
   const [events, setEvents] = useState<UiEvent[]>([])
+  /** Monotonic signal for the right-panel file views (Files tree + Changes
+   *  list): bumped whenever the working tree may have changed (agent tool
+   *  results, run terminal state, revert, `!command`, host reconnect). */
+  const [fileStateVersion, setFileStateVersion] = useState(0)
   /** Gap #14 重新定案：檔案點擊預覽改為浮動視窗（取代右欄內嵌 <pre>）。 */
   const [previewFile, setPreviewFile] = useState<{ path: string; name: string } | null>(null)
   /** Gap #14：檔案列右鍵 / 長按的動作選單（Open folder / Open externally / Download）。 */
@@ -1707,6 +1711,12 @@ export default function App() {
         return undefined
       }
 
+      // The Files tree follows the working tree across background runs too, so
+      // bump on any completed non-silent tool call — not just the visible tab.
+      if (event.type === 'tool_result' && !isSilentTool(event.toolName)) {
+        setFileStateVersion((v) => v + 1)
+      }
+
       /* ── Global lifecycle events (apply regardless of visible conversation) ── */
 
       // Run ownership lives in the main process; every event carries its own
@@ -1734,6 +1744,7 @@ export default function App() {
           const knownRunId = runIdByTaskRef.current[taskId]
           if (isStaleTerminalRun(knownRunId, event.runId)) return
           if (event.runId) delete runIdByTaskRef.current[taskId]
+          setFileStateVersion((v) => v + 1)
           setRunningTaskIds((prev) => removeTaskId(prev, taskId))
           setStoppingTaskIds((prev) => removeTaskId(prev, taskId))
           setRunStartedAtByTask((prev) => dropTaskValue(prev, taskId))
@@ -2012,6 +2023,7 @@ export default function App() {
       }
 
       if (event.type === 'finish') {
+        setFileStateVersion((v) => v + 1)
         // #21 訊息 footer 完成時間戳：stamp the assistant message that just finished.
         const completedAt = Date.now()
         setChatItems((prev) => {
@@ -2185,6 +2197,9 @@ export default function App() {
       // meaningless once the host reconnects. Clear all stale notices so the
       // warning never survives a recovery (per-task, ADR-38).
       setRetryNoticeByTask({})
+      // Rejected listDir/gitDiff calls during the outage left the right-panel
+      // views on stale (or blank) data — re-read them now that the host is up.
+      setFileStateVersion((v) => v + 1)
       // Round 12 symptom 3 self-heal: a cold-start getState that failed while
       // the socket was still connecting left the app on the welcome screen
       // with an empty sidebar even though the engine came up seconds later.
@@ -2576,6 +2591,7 @@ export default function App() {
                 exitCode: number
                 errorMessage?: string
               })
+          if (!isPreview) setFileStateVersion((v) => v + 1)
           // A `!command` belongs to the tab AND project that submitted it. If
           // the user switched tabs while it ran, park the output with that
           // tab's session; if the same tab was retargeted at another project,
@@ -3504,6 +3520,7 @@ export default function App() {
     } else {
       okCount = files.length
     }
+    setFileStateVersion((v) => v + 1)
     // Persisted history: trim the reverted turn (transcript + SDK run state)
     // so the conversation KEEPS its earlier context. The task record survives —
     // resending the edited message continues this same conversation.
@@ -6240,6 +6257,7 @@ export default function App() {
               longPressEnabled={longPressEnabled}
               onOpenFile={(path) => openPreviewByPath(path)}
               events={events}
+              fileStateVersion={fileStateVersion}
               hasProjects={projects.length > 0}
             />
           </>
