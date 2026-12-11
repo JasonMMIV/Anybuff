@@ -53,6 +53,11 @@ export interface TaskMessage {
   /** ADR-30 mid-turn steering: mailbox push id of the row the sendNow echo
    *  wrote (retractable when the run settles without draining the entry). */
   steeringId?: string
+  /** ADR-41: conversation ids the user referenced (`@conv:`) when sending this
+   *  row. The composer inserts the conversation TITLE, so the ids ride here —
+   *  the sticky allowlist must survive a follow-up turn that never re-references
+   *  (and a restart, where only the transcript is left). */
+  referencedTaskIds?: string[]
 }
 
 /** Normalized run event pushed to the renderer (the preload's UiEvent shape). */

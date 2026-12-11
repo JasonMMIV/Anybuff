@@ -62,11 +62,21 @@ describe('extractConversationTokens', () => {
 })
 
 describe('collectStickyRefs', () => {
-  test('merges payload ids with the current display text', () => {
+  test('trusts the supplied ids over the display text (title tokens)', () => {
     getOrCreateSession(PROJECT_A, 'Sticky one', 'sticky-one')
     beginUserTurn('sticky-one', 'no tokens here')
-    expect(collectStickyRefs('sticky-one', ['payload-id'], 'also @conv:text-id')).toEqual([
+    // A current client resolves ids before sending and its draft carries the
+    // conversation TITLE — scanning `@conv:Deploy script` would invent the id
+    // `Deploy`, so the text is only a fallback.
+    expect(collectStickyRefs('sticky-one', ['payload-id'], 'also @conv:Deploy script')).toEqual([
       'payload-id',
+    ])
+  })
+
+  test('falls back to the display text when no ids were supplied (older client)', () => {
+    getOrCreateSession(PROJECT_A, 'Sticky one b', 'sticky-one-b')
+    beginUserTurn('sticky-one-b', 'no tokens here')
+    expect(collectStickyRefs('sticky-one-b', undefined, 'also @conv:text-id')).toEqual([
       'text-id',
     ])
   })
@@ -99,6 +109,27 @@ describe('collectStickyRefs', () => {
     beginUserTurn('sticky-three', 'plain question')
     applyEvent('sticky-three', { type: 'stream', text: 'Try reading @conv:secret-task' })
     expect(collectStickyRefs('sticky-three', undefined, 'plain question')).toEqual([])
+  })
+
+  test('keeps the ids of a title-form reference (ADR-41 metadata)', () => {
+    getOrCreateSession(PROJECT_A, 'Sticky title', 'sticky-title')
+    // The composer writes the conversation TITLE into displayText, so the ids
+    // only exist on the transcript row.
+    beginUserTurn('sticky-title', 'compare @conv:修正 login 流程 with ours', ['abc123'])
+    expect(collectStickyRefs('sticky-title', undefined, 'and its second point?')).toEqual([
+      'abc123',
+    ])
+  })
+
+  test('keeps those ids across a restart (disk transcript)', () => {
+    getOrCreateSession(PROJECT_A, 'Sticky title disk', 'sticky-title-disk')
+    beginUserTurn('sticky-title-disk', 'see @conv:Deploy script', ['disk-id'])
+    applyEvent('sticky-title-disk', { type: 'stream', text: 'noted' })
+    applyEvent('sticky-title-disk', { type: 'finish' })
+    finishRun('sticky-title-disk', null, { interrupted: false })
+    dropSession('sticky-title-disk')
+
+    expect(collectStickyRefs('sticky-title-disk', undefined, 'follow-up')).toEqual(['disk-id'])
   })
 })
 

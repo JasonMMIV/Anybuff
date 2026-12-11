@@ -46,13 +46,29 @@ export function collectStickyRefs(
   const add = (id: string | undefined): void => {
     if (id && !refs.includes(id)) refs.push(id)
   }
-  for (const id of payloadRefs ?? []) add(typeof id === 'string' ? id : undefined)
-  for (const id of extractConversationTokens(displayText)) add(id)
+  const payload = payloadRefs ?? []
+  for (const id of payload) add(typeof id === 'string' ? id : undefined)
+  // Text scanning is the LEGACY path (id-form tokens from older clients). A
+  // current client sends its resolved ids, and its draft carries the
+  // conversation TITLE — scanning `@conv:Deploy script` would invent the id
+  // `Deploy`, so the text is only trusted when no ids were supplied.
+  if (payload.length === 0) {
+    for (const id of extractConversationTokens(displayText)) add(id)
+  }
 
   const entry = getSession(taskId)
   const transcript = entry?.transcript ?? loadTaskTranscript(taskId) ?? []
   for (const message of transcript) {
-    if (message.kind !== 'user' || !message.text) continue
+    if (message.kind !== 'user') continue
+    // ADR-41: the composer writes the conversation TITLE into the draft, so the
+    // ids a turn referenced are stored on the row itself. Scanning the text is
+    // the legacy path (id-form tokens) and stays as a back-compat fallback.
+    const stored = message.referencedTaskIds ?? []
+    if (stored.length > 0) {
+      for (const id of stored) add(id)
+      continue
+    }
+    if (!message.text) continue
     for (const id of extractConversationTokens(message.text)) add(id)
   }
   return refs

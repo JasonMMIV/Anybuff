@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
-import { ArrowUpIcon, ChatIcon, HammerIcon, LightbulbIcon, ListIcon, PaperclipIcon, PlusIcon, SpecialistIcon, SparklesIcon, StopIcon, XIcon } from './Icons'
+import { ArrowUpIcon, ChatIcon, FolderIcon, FolderOpenIcon, HammerIcon, LightbulbIcon, ListIcon, PaperclipIcon, PlusIcon, SpecialistIcon, SparklesIcon, StopIcon, XIcon } from './Icons'
 import CustomSelect from './CustomSelect'
-import type { MentionConversationInfo } from '../utils/conversation-mentions'
+import { buildConversationMenu, conversationToken, defaultExpandedProject, filterConversations, groupConversationsByProject, isCompleteConversationToken, type MentionConversationInfo } from '../utils/conversation-mentions'
+import { timeAgo } from '../utils/time-ago'
 
 export interface Attachment {
   path: string
@@ -94,6 +95,9 @@ interface ComposerProps {
   /** ADR-41: conversations offered by the @-mention menu (all projects). An
    *  empty list hides the "Conversations…" entry (e.g. browser preview). */
   conversationMentions: MentionConversationInfo[]
+  /** ADR-41: the project on screen — its conversations are listed first in the
+   *  menu, marked as the current project. */
+  currentProjectPath?: string
   /** Increment to programmatically focus the textarea (e.g. after Revert restores a message). */
   focusSignal?: number
   /** Open the /review scope picker (#5 第二批). */
@@ -121,8 +125,25 @@ type Mention =
   | { kind: 'skill'; query: string }
   | null
 
-/** Mention token ending at the caret: @conv:<id>, @file, @agent or /skill. */
-const MENTION_TOKEN_RE = /(@conv:[\w-]*|@[\w./\\\- ]*|\/[\w:./\\-]*)$/i
+/** Mention token ending at the caret: @file, @agent or /skill. A conversation
+ *  token is handled by CONVERSATION_DETECT_RE (a superset) before this one. */
+const MENTION_TOKEN_RE = /(@[\w./\\\- ]*|\/[\w:./\\-]*)$/i
+
+/** ADR-41: a conversation reference carries the TITLE, so its trigger may span
+ *  spaces and any script. It runs to the end of the line. */
+const CONVERSATION_DETECT_RE = /(?<![\w@])@conv:([^\n]*)$/i
+
+/** One row of the @ menu's agent section: the Conversations… entry or an agent. */
+type AgentMentionRow = { type: 'conversations' } | { type: 'agent'; agent: AgentMentionInfo }
+
+/** Span of the mention token ending at the caret (conversation first), or null. */
+function tokenStartBeforeCaret(before: string): number | null {
+  const conversation = before.match(CONVERSATION_DETECT_RE)
+  if (conversation) return before.length - conversation[0].length
+  const match = before.match(MENTION_TOKEN_RE)
+  if (!match) return null
+  return before.length - match[1].length
+}
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
@@ -326,6 +347,10 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
   const menuItemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [mention, setMention] = useState<Mention>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
+  // ADR-41: sidebar-style accordion state — which project's conversations are
+  // open. undefined = no pick yet (the project on screen opens by default);
+  // null = the user collapsed everything; otherwise a project group key.
+  const [pickedProject, setPickedProject] = useState<string | null | undefined>(undefined)
 
   // Per-tab composer state (utils/composer-draft.ts): text is controlled by App,
   // but the caret/selection and textarea scroll are DOM-only — App grabs them
@@ -400,6 +425,14 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     menuItemRefs.current[mentionIndex]?.scrollIntoView({ block: 'nearest' })
   }, [mentionIndex, mention?.kind])
 
+  // Reset the accordion whenever the conversation menu is NOT on screen so
+  // every new open lands on the default (the project on screen expanded)
+  // instead of the previous draft's pick. Resetting while hidden avoids a
+  // flash of the stale state on the next open.
+  useEffect(() => {
+    if (mention?.kind !== 'conversation') setPickedProject(undefined)
+  }, [mention?.kind])
+
   // Auto-grow with text lines (max 184px, then scroll internally)
   useEffect(() => {
     const el = textareaRef.current
@@ -423,13 +456,23 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
   // but a trailing space (or the caret sitting after one) ends the token.
   const detectMention = (value: string, caret: number): Mention => {
     const before = value.slice(0, caret)
+    // ADR-41: a conversation reference carries the conversation TITLE, so it is
+    // detected before the file/agent token (whose query cannot hold spaces). A
+    // finished reference followed by prose is NOT a trigger — otherwise the
+    // menu would re-open on every keystroke after picking one.
+    if (props.conversationMentions.length > 0) {
+      const conversationMatch = before.match(CONVERSATION_DETECT_RE)
+      if (conversationMatch) {
+        const query = conversationMatch[1]
+        if (query.trim() && isCompleteConversationToken(query, props.conversationMentions)) {
+          return null
+        }
+        return { kind: 'conversation', query: query.trim().toLowerCase() }
+      }
+    }
     const wordMatch = before.match(MENTION_TOKEN_RE)
     if (!wordMatch) return null
     const token = wordMatch[1]
-    // ADR-41: `@conv:<taskId>` is a data reference, never an agent/file.
-    if (/^@conv:/i.test(token)) {
-      return { kind: 'conversation', query: token.slice('@conv:'.length).toLowerCase() }
-    }
     if (token.startsWith('@')) {
       const query = token.slice(1).toLowerCase()
       // #20 @agent: leading '@' and the query looks like an id (no path
@@ -461,9 +504,8 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     const caret = el.selectionStart
     const before = el.value.slice(0, caret)
     const after = el.value.slice(caret)
-    const tokenMatch = before.match(MENTION_TOKEN_RE)
-    if (!tokenMatch) return
-    const start = caret - tokenMatch[1].length
+    const start = tokenStartBeforeCaret(before)
+    if (start === null) return
     const value = before.slice(0, start) + replacement + after
     lastLocalPromptRef.current = value
     onChange(value)
@@ -489,26 +531,99 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
       ? [...SLASH_COMMANDS.filter((c) => c.id.includes(mention.query)), ...skills.filter((s) => s.name.toLowerCase().includes(mention.query))]
       : []
   const conversationQuery = mention?.kind === 'conversation' ? mention.query.trim() : ''
-  const filteredConversations =
+  // ADR-41: sidebar-style accordion — one project open at a time (the project
+  // on screen by default), so a huge project can never bury the next one under
+  // an endless scroll. Search overrides the accordion: every project with
+  // matches shows them grouped under a plain label; projects without matches
+  // are hidden. Unlike the guarded event-time call sites, this runs on every
+  // render — some test harnesses render without this prop, so default it here.
+  const conversationMentions = props.conversationMentions ?? []
+  const searchingConversations =
+    mention?.kind === 'conversation' && conversationQuery !== ''
+  const conversationGroups =
     mention?.kind === 'conversation'
-      ? props.conversationMentions.filter((conversation) => {
-          const query = conversationQuery
-          if (!query) return true
-          return (
-            conversation.taskId.toLowerCase().includes(query) ||
-            conversation.title.toLowerCase().includes(query) ||
-            conversation.projectName.toLowerCase().includes(query)
-          )
-        })
+      ? groupConversationsByProject(conversationMentions, props.currentProjectPath)
+      : []
+  const searchConversationGroups = searchingConversations
+    ? groupConversationsByProject(
+        filterConversations(conversationMentions, conversationQuery),
+        props.currentProjectPath
+      )
+    : []
+  const expandedConversationKey =
+    pickedProject !== undefined
+      ? pickedProject
+      : defaultExpandedProject(conversationGroups, props.currentProjectPath)
+  // Render model and keyboard list come out of ONE walk inside
+  // buildConversationMenu, so a row's keyboard index can never drift from its
+  // render position: sections of [project toggle, ...its conversations while
+  // open]; search mode renders plain labels and only the matches walk.
+  const { sections: conversationSections, rows: menuRows } = buildConversationMenu(
+    searchingConversations ? searchConversationGroups : conversationGroups,
+    {
+      searchMode: searchingConversations,
+      expandedKey: expandedConversationKey,
+      currentProjectPath: props.currentProjectPath
+    }
+  )
+
+  // Land the keyboard highlight on the first conversation, not on a project
+  // toggle — Enter should reference, not collapse. Re-lands on open AND on
+  // search↔browse transitions: update() resets the index to row 0 per
+  // keystroke, and row 0 is a project toggle in browse mode.
+  useEffect(() => {
+    if (mention?.kind !== 'conversation') return
+    const firstConversation = menuRows.findIndex((row) => row.kind === 'conversation')
+    if (firstConversation >= 0) setMentionIndex(firstConversation)
+  }, [mention?.kind, searchingConversations])
+  // ADR-41: the "Conversations…" entry is a real row of the @ menu, so the
+  // arrow keys and Enter/Tab can reach it (it used to be a detached button
+  // outside the keyboard list, which made Enter pick the first agent instead).
+  const showConversationsEntry =
+    mention?.kind === 'agent' &&
+    props.conversationMentions.length > 0 &&
+    'conversations'.startsWith(mention.query)
+  const agentRows: AgentMentionRow[] =
+    mention?.kind === 'agent'
+      ? [
+          ...(showConversationsEntry ? [{ type: 'conversations' as const }] : []),
+          ...filteredAgents.map((agent) => ({ type: 'agent' as const, agent }))
+        ]
       : []
   const mentionList =
     mention?.kind === 'file'
       ? filteredFiles
       : mention?.kind === 'agent'
-        ? filteredAgents
+        ? agentRows
         : mention?.kind === 'conversation'
-          ? filteredConversations
+          ? menuRows
           : filteredSkills
+
+  /** Pick the row currently highlighted in the mention menu. */
+  const selectMentionAt = (index: number): void => {
+    if (!mention) return
+    if (mention.kind === 'file') {
+      const item = filteredFiles[index]
+      if (item) selectFile(item)
+      return
+    }
+    if (mention.kind === 'agent') {
+      const row = agentRows[index]
+      if (!row) return
+      if (row.type === 'conversations') openConversationMenu()
+      else selectAgentMention(row.agent)
+      return
+    }
+    if (mention.kind === 'conversation') {
+      const row = menuRows[index]
+      if (!row) return
+      if (row.kind === 'project') toggleProjectGroup(row.key)
+      else selectConversationMention(row.conversation)
+      return
+    }
+    const item = filteredSkills[index]
+    if (item) selectSkill(item)
+  }
 
   const selectFile = (relPath: string) => {
     replaceToken(`@${relPath} `)
@@ -526,10 +641,18 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     replaceToken(`@${agent.id} `)
   }
 
-  /** ADR-41: pick a referenced conversation — inserts `@conv:<taskId> `.
-   *  The token is rewritten into a reference block at send time. */
+  /** ADR-41: pick a referenced conversation — inserts `@conv:<title> `. The
+   *  task id is resolved from the same list at send time, so the draft shows
+   *  the conversation's name instead of an opaque id. */
   const selectConversationMention = (conversation: MentionConversationInfo) => {
-    replaceToken(`@conv:${conversation.taskId} `)
+    replaceToken(`${conversationToken(conversation.title)} `)
+  }
+
+  /** ADR-41: single-open accordion toggle (Sidebar.tsx's expandedProject
+   *  pattern) — opening one project closes the other; closing the default
+   *  collapses everything until the menu reopens. */
+  const toggleProjectGroup = (key: string) => {
+    setPickedProject(key === expandedConversationKey ? null : key)
   }
 
   /** Open the conversation menu from the "Conversations…" entry. `replaceToken`
@@ -540,8 +663,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     const caret = el.selectionStart
     const before = el.value.slice(0, caret)
     const after = el.value.slice(caret)
-    const tokenMatch = before.match(MENTION_TOKEN_RE)
-    const start = tokenMatch ? caret - tokenMatch[1].length : caret
+    const start = tokenStartBeforeCaret(before) ?? caret
     const value = `${before.slice(0, start)}@conv:${after}`
     lastLocalPromptRef.current = value
     onChange(value)
@@ -648,20 +770,17 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
   const handleTabCompletion = (): boolean => {
     const el = textareaRef.current
     if (!el || !mention || mentionList.length === 0) return false
-    const first = mentionList[0]
-    if (mention.kind === 'file') {
-      selectFile(first as string)
-      return true
-    }
-    if (mention.kind === 'agent') {
-      selectAgentMention(first as AgentMentionInfo)
-      return true
-    }
+    // Skills keep plain-Tab behaviour; files / agents / conversations complete.
+    if (mention.kind === 'skill') return false
     if (mention.kind === 'conversation') {
-      selectConversationMention(first as MentionConversationInfo)
+      // A project toggle is not a completion — accept the first conversation.
+      const firstConversation = menuRows.findIndex((row) => row.kind === 'conversation')
+      if (firstConversation < 0) return false
+      selectMentionAt(firstConversation)
       return true
     }
-    return false
+    selectMentionAt(0)
+    return true
   }
 
   /** #4: paste image(s) from the clipboard straight into the composer. */
@@ -779,18 +898,12 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
                 if (e.key === 'Tab') {
                   // #20 Tab completion: accept the highlighted/first match.
                   e.preventDefault()
-                  if (mention.kind === 'file') selectFile(list[mentionIndex] as string)
-                  else if (mention.kind === 'agent') selectAgentMention(list[mentionIndex] as AgentMentionInfo)
-                  else if (mention.kind === 'conversation') selectConversationMention(list[mentionIndex] as MentionConversationInfo)
+                  selectMentionAt(mentionIndex)
                   return
                 }
                 if (e.key === 'Enter') {
                   e.preventDefault()
-                  const item = list[mentionIndex]
-                  if (mention.kind === 'file') selectFile(item as string)
-                  else if (mention.kind === 'agent') selectAgentMention(item as AgentMentionInfo)
-                  else if (mention.kind === 'conversation') selectConversationMention(item as MentionConversationInfo)
-                  else selectSkill(item as SkillInfo | { id: string })
+                  selectMentionAt(mentionIndex)
                   return
                 }
                 if (e.key === 'Escape') {
@@ -818,7 +931,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
             }
           }}
           onClick={() => setMention(detectMention(prompt, textareaRef.current?.selectionStart ?? prompt.length))}
-          placeholder={isWebView ? 'Type a message' : 'Type a message — / for skills, @ for files & agents'}
+          placeholder={isWebView ? 'Type a message' : 'Type a message — / for skills, @ for files, agents & conversations'}
           rows={1}
           disabled={disabled}
         />
@@ -848,75 +961,116 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
                 ))
               ))}
 
-            {/* ADR-41: entry point — conversations from every project. */}
-            {mention.kind === 'agent' &&
-              mention.query === '' &&
-              props.conversationMentions.length > 0 && (
-                <button
-                  className="mention-item"
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    openConversationMenu()
-                  }}
-                >
-                  <span className="mention-icon">💬</span>
-                  <span className="mention-text">Conversations…</span>
-                  <span className="mention-desc">reference an earlier conversation from any project</span>
-                </button>
-              )}
-
+            {/* ADR-41: conversations from every project as a sidebar-style
+                accordion — one project open at a time, so a large project never
+                buries the next one in scroll. Search shows the matches grouped
+                under plain labels. */}
             {mention.kind === 'conversation' &&
-              (filteredConversations.length === 0 ? (
+              (menuRows.length === 0 ? (
                 <div className="mention-empty">No matching conversations</div>
               ) : (
-                filteredConversations.map((conversation, i) => (
-                  <button
-                    key={conversation.taskId}
-                    ref={(el) => {
-                      menuItemRefs.current[i] = el
-                    }}
-                    className={`mention-item ${i === mentionIndex ? 'selected' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      selectConversationMention(conversation)
-                    }}
-                    onMouseEnter={() => setMentionIndex(i)}
-                  >
-                    <span className="mention-icon">💬</span>
-                    <span className="mention-text">{conversation.title}</span>
-                    <span className="mention-desc">
-                      {conversation.projectName}
-                      {conversation.updatedAt
-                        ? ` · ${new Date(conversation.updatedAt).toLocaleDateString()}`
-                        : ''}
-                    </span>
-                  </button>
-                ))
+                conversationSections.map((section) => {
+                  const headIndex = section.headIndex
+                  return (
+                    <div key={section.key} className="mention-group">
+                      {headIndex === null ? (
+                        <div className="mention-group-head">
+                          <span className="mention-group-name">{section.projectName}</span>
+                          {section.isCurrent && <span className="mention-group-badge">current</span>}
+                          <span className="mention-group-count">{section.items.length}</span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          ref={(el) => {
+                            menuItemRefs.current[headIndex] = el
+                          }}
+                          className={`mention-project${section.isCurrent ? ' current' : ''}${
+                            section.open ? ' open' : ''
+                          }${headIndex === mentionIndex ? ' selected' : ''}`}
+                          onMouseDown={(e) => {
+                            e.preventDefault()
+                            toggleProjectGroup(section.key)
+                          }}
+                          onMouseEnter={() => setMentionIndex(headIndex)}
+                          title={`${section.projectName} — ${section.count} conversations`}
+                          aria-expanded={section.open}
+                        >
+                          <span className="mention-project-icon">
+                            {section.open ? <FolderOpenIcon size={15} /> : <FolderIcon size={15} />}
+                          </span>
+                          <span className="mention-project-name">{section.projectName}</span>
+                          {section.isCurrent && <span className="mention-group-badge">current</span>}
+                          <span className="mention-project-count">{section.count}</span>
+                        </button>
+                      )}
+                      {section.items.map(({ conversation, index }) => (
+                        <button
+                          key={conversation.taskId}
+                          ref={(el) => {
+                            menuItemRefs.current[index] = el
+                          }}
+                          className={`mention-item mention-sub ${index === mentionIndex ? 'selected' : ''}`}
+                          onMouseDown={(e) => {
+                            e.preventDefault()
+                            selectConversationMention(conversation)
+                          }}
+                          onMouseEnter={() => setMentionIndex(index)}
+                        >
+                          <span className="mention-icon">💬</span>
+                          <span className="mention-title">{conversation.title}</span>
+                          {conversation.updatedAt ? (
+                            <span className="mention-time">{timeAgo(conversation.updatedAt)}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                })
               ))}
 
             {mention.kind === 'agent' &&
-              (filteredAgents.length === 0 ? (
+              (agentRows.length === 0 ? (
                 <div className="mention-empty">No matching agents — files are shown for path-like queries</div>
               ) : (
-                filteredAgents.map((a, i) => (
-                  <button
-                    key={a.id}
-                    ref={(el) => {
-                      menuItemRefs.current[i] = el
-                    }}
-                    className={`mention-item ${i === mentionIndex ? 'selected' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      selectAgentMention(a)
-                    }}
-                    onMouseEnter={() => setMentionIndex(i)}
-                  >
-                    <span className="mention-icon"><SpecialistIcon size={13} /></span>
-                    <span className="mention-text">@{a.id}</span>
-                    {a.displayName !== a.id && <span className="mention-desc">{a.displayName}</span>}
-                    {a.description && <span className="mention-desc">{a.description}</span>}
-                  </button>
-                ))
+                agentRows.map((row, i) =>
+                  row.type === 'conversations' ? (
+                    <button
+                      key="conversations"
+                      ref={(el) => {
+                        menuItemRefs.current[i] = el
+                      }}
+                      className={`mention-item mention-entry ${i === mentionIndex ? 'selected' : ''}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        openConversationMenu()
+                      }}
+                      onMouseEnter={() => setMentionIndex(i)}
+                    >
+                      <span className="mention-icon">💬</span>
+                      <span className="mention-title">Conversations…</span>
+                      <span className="mention-desc">reference an earlier conversation from any project</span>
+                    </button>
+                  ) : (
+                    <button
+                      key={row.agent.id}
+                      ref={(el) => {
+                        menuItemRefs.current[i] = el
+                      }}
+                      className={`mention-item ${i === mentionIndex ? 'selected' : ''}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        selectAgentMention(row.agent)
+                      }}
+                      onMouseEnter={() => setMentionIndex(i)}
+                    >
+                      <span className="mention-icon"><SpecialistIcon size={13} /></span>
+                      <span className="mention-text">@{row.agent.id}</span>
+                      {row.agent.displayName !== row.agent.id && <span className="mention-desc">{row.agent.displayName}</span>}
+                      {row.agent.description && <span className="mention-desc">{row.agent.description}</span>}
+                    </button>
+                  )
+                )
               ))}
 
             {mention.kind === 'skill' &&

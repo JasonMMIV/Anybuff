@@ -5,8 +5,14 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
+  buildConversationMenu,
   buildConversationRefsBlock,
+  conversationToken,
+  defaultExpandedProject,
   extractConversationRefs,
+  filterConversations,
+  groupConversationsByProject,
+  isCompleteConversationToken,
   stripConversationTokens,
   type MentionConversationInfo,
 } from '../src/renderer/src/utils/conversation-mentions'
@@ -85,5 +91,194 @@ describe('buildConversationRefsBlock', () => {
   test('escapes double quotes inside a title', () => {
     const block = buildConversationRefsBlock([{ ...talk, title: 'Fix the "login" bug' }])
     expect(block).toContain('title: "Fix the \'login\' bug"')
+  })
+})
+
+describe('title tokens (ADR-41)', () => {
+  const other: MentionConversationInfo = {
+    taskId: 'def456',
+    projectPath: '/tmp/site',
+    projectName: 'Website',
+    title: 'Deploy script',
+    updatedAt: 1_700_000_100_000
+  }
+  const known = [talk, other]
+
+  test('the composer inserts the conversation title, never the id', () => {
+    expect(conversationToken(talk.title)).toBe('@conv:修正 login 流程')
+    expect(conversationToken('  deploy   script  ')).toBe('@conv:deploy script')
+  })
+
+  test('resolves a title token back to its task id at send time', () => {
+    expect(extractConversationRefs('compare with @conv:修正 login 流程 please', known)).toEqual([
+      'abc123'
+    ])
+    expect(extractConversationRefs(`see ${conversationToken('Deploy script')}`, known)).toEqual([
+      'def456'
+    ])
+  })
+
+  test('keeps legacy task-id tokens working when the id is real', () => {
+    expect(extractConversationRefs('@conv:abc123 and @conv:Deploy script', known)).toEqual([
+      'abc123',
+      'def456'
+    ])
+    // An id that no longer exists is not a reference (and is left in the text).
+    expect(extractConversationRefs('@conv:deleted-id', known)).toEqual([])
+  })
+
+  test('strips the title token so the root never reads it as a spawn', () => {
+    expect(stripConversationTokens('compare @conv:修正 login 流程 with ours', known)).toBe(
+      'compare with ours'
+    )
+    expect(stripConversationTokens('@conv:Deploy script', known)).toBe('')
+  })
+
+  test('leaves unknown titles untouched', () => {
+    expect(stripConversationTokens('@conv:Some other chat', known)).toBe('@conv:Some other chat')
+  })
+
+  test('a bare marker left by an escaped menu never reaches the prompt', () => {
+    expect(stripConversationTokens('ask @conv: about it', known)).toBe('ask about it')
+    expect(stripConversationTokens('@conv:', known)).toBe('')
+  })
+
+  test('a finished reference followed by prose does not re-open the menu', () => {
+    expect(isCompleteConversationToken('修正 login 流程', known)).toBe(true)
+    expect(isCompleteConversationToken('修正 login 流程 ', known)).toBe(true)
+    expect(isCompleteConversationToken('修正 login 流程 這個做法', known)).toBe(true)
+    expect(isCompleteConversationToken('修正 logi', known)).toBe(false)
+    expect(isCompleteConversationToken('login', known)).toBe(false)
+  })
+
+  test('a title that prefixes a longer one keeps the menu open until a pick', () => {
+    const prefixed: MentionConversationInfo[] = [
+      { ...talk, taskId: 'short', title: 'Fix bug' },
+      { ...talk, taskId: 'long', title: 'Fix bug now' }
+    ]
+    expect(isCompleteConversationToken('Fix bug', prefixed)).toBe(false)
+    expect(isCompleteConversationToken('Fix bug ', prefixed)).toBe(true)
+    expect(isCompleteConversationToken('Fix bug now', prefixed)).toBe(true)
+  })
+})
+
+describe('menu grouping (ADR-41)', () => {
+  test('groups by project — current project first, newest first inside a group', () => {
+    const list: MentionConversationInfo[] = [
+      { taskId: 'b1', projectPath: '/b', projectName: 'B', title: 'b-old', updatedAt: 10 },
+      { taskId: 'a1', projectPath: '/a', projectName: 'A', title: 'a-new', updatedAt: 30 },
+      { taskId: 'b2', projectPath: '/b', projectName: 'B', title: 'b-new', updatedAt: 40 },
+      { taskId: 'a2', projectPath: '/a', projectName: 'A', title: 'a-old', updatedAt: 20 }
+    ]
+    const groups = groupConversationsByProject(list, '/a')
+    expect(groups.map((group) => group.projectName)).toEqual(['A', 'B'])
+    expect(groups[0].items.map((item) => item.title)).toEqual(['a-new', 'a-old'])
+    expect(groups[1].items.map((item) => item.title)).toEqual(['b-new', 'b-old'])
+  })
+
+  test('filters by title, project name and task id', () => {
+    const list: MentionConversationInfo[] = [
+      { taskId: 'abc123', projectPath: '/a', projectName: 'Alpha', title: 'Fix login', updatedAt: 1 },
+      { taskId: 'def456', projectPath: '/b', projectName: 'Beta', title: 'Deploy', updatedAt: 2 }
+    ]
+    expect(filterConversations(list, 'LOGIN').map((item) => item.taskId)).toEqual(['abc123'])
+    expect(filterConversations(list, 'beta').map((item) => item.taskId)).toEqual(['def456'])
+    expect(filterConversations(list, 'def').map((item) => item.taskId)).toEqual(['def456'])
+    expect(filterConversations(list, '')).toHaveLength(2)
+  })
+})
+
+describe('menu accordion (ADR-41)', () => {
+  const list: MentionConversationInfo[] = [
+    { taskId: 'a1', projectPath: '/a', projectName: 'A', title: 'a-new', updatedAt: 30 },
+    { taskId: 'b1', projectPath: '/b', projectName: 'B', title: 'b-new', updatedAt: 40 }
+  ]
+
+  test('defaults to the project on screen, else the most recent one', () => {
+    const currentFirst = groupConversationsByProject(list, '/a')
+    expect(defaultExpandedProject(currentFirst, '/a')).toBe('/a')
+    // No project on screen → the groups' first entry is the most recent project.
+    expect(defaultExpandedProject(groupConversationsByProject(list))).toBe('/b')
+    expect(defaultExpandedProject([], '/a')).toBeNull()
+  })
+
+  test('a project keyed by its name (empty projectPath) still resolves', () => {
+    const unnamed = groupConversationsByProject([
+      { taskId: 'x1', projectPath: '', projectName: 'Scratch', title: 'x', updatedAt: 5 }
+    ])
+    expect(defaultExpandedProject(unnamed, '/elsewhere')).toBe('Scratch')
+  })
+})
+
+describe('conversation menu model (ADR-41 accordion)', () => {
+  const groups = groupConversationsByProject(
+    [
+      { taskId: 'a1', projectPath: '/a', projectName: 'A', title: 'a-new', updatedAt: 30 },
+      { taskId: 'b1', projectPath: '/b', projectName: 'B', title: 'b-new', updatedAt: 40 }
+    ],
+    '/a'
+  )
+
+  test('browse: every project gets a toggle; only the expanded one lists conversations', () => {
+    const { sections, rows } = buildConversationMenu(groups, {
+      searchMode: false,
+      expandedKey: '/a',
+      currentProjectPath: '/a'
+    })
+    expect(sections.map((section) => section.projectName)).toEqual(['A', 'B'])
+    expect(sections[0]).toMatchObject({ open: true, headIndex: 0, isCurrent: true, count: 1 })
+    expect(sections[1]).toMatchObject({ open: false, headIndex: 2, isCurrent: false })
+    // Keyboard walk == render order: A toggle, a1, B toggle.
+    expect(
+      rows.map((row) => (row.kind === 'project' ? `P:${row.key}` : `C:${row.conversation.taskId}`))
+    ).toEqual(['P:/a', 'C:a1', 'P:/b'])
+  })
+
+  test('row indices line up with the keyboard list in both modes', () => {
+    for (const searchMode of [false, true]) {
+      const { sections, rows } = buildConversationMenu(groups, {
+        searchMode,
+        expandedKey: '/a',
+        currentProjectPath: '/a'
+      })
+      for (const section of sections) {
+        if (section.headIndex !== null) {
+          expect(rows[section.headIndex]).toMatchObject({ kind: 'project', key: section.key })
+        }
+        for (const item of section.items) {
+          expect(rows[item.index]).toMatchObject({
+            kind: 'conversation',
+            conversation: { taskId: item.conversation.taskId }
+          })
+        }
+      }
+    }
+  })
+
+  test('search: matches only, grouped under plain labels (no toggles in the walk)', () => {
+    const matches = groupConversationsByProject(
+      [{ taskId: 'b1', projectPath: '/b', projectName: 'B', title: 'b-new', updatedAt: 40 }],
+      '/a'
+    )
+    const { sections, rows } = buildConversationMenu(matches, {
+      searchMode: true,
+      expandedKey: '/a',
+      currentProjectPath: '/a'
+    })
+    expect(sections).toHaveLength(1)
+    expect(sections[0]).toMatchObject({ open: true, headIndex: null, projectName: 'B' })
+    expect(
+      rows.map((row) => (row.kind === 'conversation' ? row.conversation.taskId : 'project'))
+    ).toEqual(['b1'])
+  })
+
+  test('collapsing everything (expandedKey null) leaves only toggles', () => {
+    const { sections, rows } = buildConversationMenu(groups, {
+      searchMode: false,
+      expandedKey: null,
+      currentProjectPath: '/a'
+    })
+    expect(sections.every((section) => !section.open && section.items.length === 0)).toBe(true)
+    expect(rows.every((row) => row.kind === 'project')).toBe(true)
   })
 })

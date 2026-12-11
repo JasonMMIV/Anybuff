@@ -327,11 +327,25 @@ export function applyEvent(taskId: string, ev: StoreEvent): void {
   }
 }
 
-/** A new user turn: append the user message plus an empty assistant placeholder. */
-export function beginUserTurn(taskId: string, displayText: string): void {
+/**
+ * A new user turn: append the user message plus an empty assistant placeholder.
+ *
+ * ADR-41: `referencedTaskIds` records the `@conv:` references of this turn.
+ * The composer writes the conversation TITLE into `displayText`, so the ids
+ * cannot be recovered by scanning the text later — they are stored beside it
+ * and read back by `collectStickyRefs` on every following turn.
+ */
+export function beginUserTurn(taskId: string, displayText: string, referencedTaskIds?: string[]): void {
   const entry = sessions.get(taskId)
   if (!entry) return
-  entry.transcript.push({ kind: 'user', text: displayText, createdAt: Date.now() })
+  entry.transcript.push({
+    kind: 'user',
+    text: displayText,
+    ...(referencedTaskIds && referencedTaskIds.length > 0
+      ? { referencedTaskIds: [...referencedTaskIds] }
+      : {}),
+    createdAt: Date.now(),
+  })
   entry.transcript.push({ kind: 'assistant', text: '', createdAt: Date.now() })
   persistNow(entry)
 }

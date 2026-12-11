@@ -4119,7 +4119,7 @@ select option {
   bottom: calc(100% + 8px);
   left: 0;
   right: 0;
-  max-height: 260px;
+  max-height: 320px;
   overflow-y: auto;
   background: var(--bg-1);
   border: 1px solid var(--border-strong);
@@ -4173,6 +4173,122 @@ select option {
   white-space: nowrap;
   max-width: 200px;
   flex-shrink: 1;
+}
+
+/* ADR-41: sidebar-style accordion — the project row toggles its conversation
+   list (single-open, the same expandedProject pattern as the sidebar). The
+   folder icons are the exact pair the sidebar uses, so open/closed reads at a
+   glance; the project on screen is marked with a current badge. */
+.mention-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 9px;
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.mention-project:hover,
+.mention-project.selected {
+  background: var(--bg-hover);
+  color: var(--text-0);
+}
+
+.mention-project-icon {
+  flex-shrink: 0;
+  display: flex;
+  color: var(--text-2);
+}
+
+.mention-project-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-project-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+/* Conversations sit indented under the folder icon, like the sidebar's
+   task-list under its project row. */
+.mention-item.mention-sub {
+  padding-left: 26px;
+}
+
+.mention-group-head {
+  position: sticky;
+  top: -5px; /* absorb the menu's 5px padding while scrolling */
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px 3px;
+  background: var(--bg-1);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.mention-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-group-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.mention-group-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+/* Conversation rows read as titles, not as mono tokens. */
+.mention-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mention-time {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.mention-entry .mention-title {
+  font-weight: 500;
 }
 
 .mention-empty {

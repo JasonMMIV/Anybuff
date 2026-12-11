@@ -2290,9 +2290,11 @@ export default function App() {
     ): Promise<{ prompt: string; referencedTaskIds: string[] }> => {
       const lines: string[] = []
       // ADR-41: `@conv:` refs are stripped before sending (the root must never
-      // read them as a spawn) and re-added as a reference index at the end.
-      const referencedTaskIds = extractConversationRefs(raw)
-      let text = stripConversationTokens(raw)
+      // read them as a spawn) and re-added as a reference index at the end. The
+      // draft carries the conversation TITLE, so ids are resolved here against
+      // the same list the menu offered (legacy id tokens still work).
+      const referencedTaskIds = extractConversationRefs(raw, conversationMentions)
+      let text = stripConversationTokens(raw, conversationMentions)
 
       // Resolve /skill:name token
       const skillTokens = text.match(/\/skill:([\w.-]+)/g) ?? []
@@ -6219,6 +6221,7 @@ export default function App() {
                     skills={skills}
                     agentMentions={agentMentions}
                     conversationMentions={isPreview ? [] : conversationMentions}
+                    currentProjectPath={cwd}
                     focusSignal={focusSignal}
                   />
                 </>

@@ -1065,7 +1065,9 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
     if (opts.resume === true) {
       beginResumeTurn(taskId)
     } else {
-      beginUserTurn(taskId, displayText || prompt.trim())
+      // ADR-41: carry this turn's `@conv:` ids on the transcript row so later
+      // turns (and restarts) rebuild the sticky allowlist without the token.
+      beginUserTurn(taskId, displayText || prompt.trim(), opts.referencedTaskIds)
     }
     emit({ type: 'run_status', status: 'running' })
 

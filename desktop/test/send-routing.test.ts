@@ -66,6 +66,9 @@ describe('canSteerRunningTurn (ADR-30 send routing)', () => {
 
   test('a draft referencing @conv: conversations falls back to the queue (ADR-41)', () => {
     expect(canSteerRunningTurn({ ...base, text: 'compare with @conv:abc123' })).toBe(false)
+    // The token carries the conversation title now, so the marker — not the id
+    // shape — has to gate the steer.
+    expect(canSteerRunningTurn({ ...base, text: 'compare with @conv:修正 login 流程' })).toBe(false)
   })
 })
 

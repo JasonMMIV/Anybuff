@@ -4,6 +4,7 @@ import ImageLightbox from './ImageLightbox'
 import {
   AlertCircleIcon,
   BoltIcon,
+  ChatIcon,
   CheckCircleIcon,
   ChevronDownIcon,
   CopyIcon,
@@ -95,6 +96,10 @@ function toolIcon(name: string): React.ReactNode {
       return <SpecialistIcon size={16} />
     case 'render_ui':
       return <PanelLeftIcon size={16} />
+    // ADR-41: reading a referenced conversation is a conversation action — a
+    // speech bubble, not the generic bolt the unknown-tool fallback uses.
+    case 'read_conversation':
+      return <ChatIcon size={16} />
     default:
       // MCP tools are exposed as `<server>__<tool>` — give them a distinct plug glyph.
       if (name.includes('__')) return <PlugIcon size={16} />
@@ -130,6 +135,7 @@ function toolLabel(name: string): string {
     case 'ask_user': return 'Ask user'
     case 'spawn_agents': return 'Spawn agents'
     case 'render_ui': return 'Render UI'
+    case 'read_conversation': return 'Read conversation'
     default:
       // MCP tools: `context7__fetch_docs` → `context7 · fetch docs`
       const sep = name.indexOf('__')
@@ -139,6 +145,31 @@ function toolLabel(name: string): string {
         return `${server} · ${tool}`
       }
       return name.replace(/_/g, ' ')
+  }
+}
+
+/** ADR-41: `read_conversation` returns JSON — pull out the readable parts. */
+interface ReadConversationMeta {
+  title?: string
+  projectName?: string
+  totalBlocks?: number
+  nextOffset?: number | null
+  content?: string
+  error?: string
+  message?: string
+}
+
+function parseReadConversationDetail(detail: string | undefined): ReadConversationMeta | null {
+  if (!detail) return null
+  try {
+    const parsed = JSON.parse(detail) as unknown
+    const raw = Array.isArray(parsed)
+      ? ((parsed.find((part) => part && typeof part === 'object' && (part as { type?: unknown }).type === 'json') as { value?: unknown } | undefined)?.value ?? null)
+      : parsed
+    if (!raw || typeof raw !== 'object') return null
+    return raw as ReadConversationMeta
+  } catch {
+    return null
   }
 }
 
@@ -229,6 +260,13 @@ function toolSummaryChips(tool: ToolItem): { text: string; blocked?: boolean }[]
       if (total > 0) chips.push({ text: `${done}/${total} completed` })
       return chips
     }
+    case 'read_conversation': {
+      // Name the referenced conversation instead of echoing its task id.
+      const meta = parseReadConversationDetail(tool.detail)
+      if (meta?.title) chips.push({ text: meta.title })
+      if (meta?.projectName) chips.push({ text: meta.projectName })
+      return chips
+    }
     default:
       return []
   }
@@ -237,6 +275,10 @@ function toolSummaryChips(tool: ToolItem): { text: string; blocked?: boolean }[]
 /** #12 結果數 chip：從已完成工具的 detail/output 提取簡短計數（code_search / glob / web_search…）。 */
 function toolResultCount(tool: ToolItem): string | null {
   if (tool.status !== 'done' || typeof tool.detail !== 'string') return null
+  if (tool.toolName === 'read_conversation') {
+    const meta = parseReadConversationDetail(tool.detail)
+    return typeof meta?.totalBlocks === 'number' ? `${meta.totalBlocks} blocks` : null
+  }
   const d = tool.detail.trim()
   // m[2] is the unit ("matches"/"results"/…). The group MUST be capturing:
   // the original non-capturing (?:…) made m[2] always undefined and crashed
@@ -513,7 +555,11 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
   const hasTodos = name === 'write_todos' && Array.isArray(tool.todos) && tool.todos.length > 0
   // Skip parsing/formatting entirely while the card stays collapsed
   const webResults = open && hasDetail && isSearchTool(name) ? parseWebResults(tool.detail ?? '') : null
-  const formattedDetail = open && hasDetail && !webResults && !hasTodos ? formatToolDetail(tool.detail ?? '') : null
+  // ADR-41: show the referenced conversation's text, not a quote-escaped JSON blob.
+  const readConversation =
+    open && hasDetail && name === 'read_conversation' ? parseReadConversationDetail(tool.detail) : null
+  const formattedDetail =
+    open && hasDetail && !webResults && !readConversation && !hasTodos ? formatToolDetail(tool.detail ?? '') : null
 
   // For write_todos: show a summary in the header and render the checklist inline
   const todoSummary = hasTodos
@@ -575,7 +621,13 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
         <TodoCard todos={tool.todos!} inline />
       ) : open && hasDetail ? (
         <div className="tool-detail-wrap">
-          {webResults ? (
+          {readConversation ? (
+            <pre className="tool-detail">
+              {readConversation.error
+                ? (readConversation.message ?? readConversation.error)
+                : (readConversation.content ?? '')}
+            </pre>
+          ) : webResults ? (
             <div className="web-results">
               {webResults.map((r, i) => (
                 <a
