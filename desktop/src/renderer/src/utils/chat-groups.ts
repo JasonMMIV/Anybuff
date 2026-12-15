@@ -12,6 +12,9 @@
  *            assistant items that still render a bubble); its reasoning is
  *            lifted OUT of the bubble and into the preceding group, so a turn
  *            reads: user → `> Worked` → answer;
+ * - image  = a generated or viewed image, rendered as conversation body after
+ *            its group (the picture is the point of the turn, not a folded
+ *            process step);
  * - plain  = user messages / file-change summaries / compaction notes / system
  *            rows — they close the current group.
  *
@@ -25,7 +28,7 @@
  * bubble components (single home: components/ChatMessage.tsx).
  */
 
-import { extractPlanBlocks, extractThinkTags } from '../components/ChatMessage'
+import { extractPlanBlocks, extractThinkTags, type ToolImage } from '../components/ChatMessage'
 
 /** Minimum shape the builder needs from a timeline item (structural, not nominal). */
 export interface GroupableChatItem {
@@ -35,8 +38,12 @@ export interface GroupableChatItem {
   ts?: number
   /** 完成該則訊息的模型 id（`provider/model`）— footer 顯示用，與 ts 同源（finish 戳記）。 */
   model?: string
-  /** Tool rows only — read for the live (`Working…`) verdict. */
-  tool?: { status?: string }
+  /** Tool rows — the live (`Working…`) verdict and generated-image output. */
+  tool?: {
+    status?: string
+    toolName?: string
+    image?: ToolImage | { errorMessage: string }
+  }
 }
 
 /** One row inside a process group. */
@@ -81,6 +88,14 @@ export type BodyNode = {
   isFinal: boolean
 }
 
+/** A generated/viewed image rendered as conversation body, never inside `process`. */
+export type ImageNode = {
+  type: 'image'
+  key: string
+  index: number
+  image: ToolImage
+}
+
 /** User / file-changes / compaction / system rows — rendered as before. */
 export type PlainNode<T> = {
   type: 'plain'
@@ -89,7 +104,7 @@ export type PlainNode<T> = {
   item: T
 }
 
-export type ChatNode<T> = ProcessNode<T> | BodyNode | PlainNode<T>
+export type ChatNode<T> = ProcessNode<T> | BodyNode | ImageNode | PlainNode<T>
 
 /**
  * Split one assistant item into its process half (reasoning / legacy think tag)
@@ -128,9 +143,32 @@ export function buildChatNodes<T extends GroupableChatItem>(
   const nodes: ChatNode<T>[] = []
   const lastIndex = items.length - 1
   let group: ProcessNode<T> | null = null
+  /** Generated images found in the current group, emitted once it ends. */
+  let pendingImages: ImageNode[] = []
+  const shownImageIds = new Set<string>()
 
   const closeGroup = (): void => {
     group = null
+  }
+  const flushImages = (): void => {
+    if (pendingImages.length === 0) return
+    nodes.push(...pendingImages)
+    pendingImages = []
+  }
+  const queueGeneratedImage = (
+    index: number,
+    tool: NonNullable<GroupableChatItem['tool']>,
+  ): void => {
+    // Both generation and viewing results become conversation images. The
+    // dedupe below keeps a `view_image` of an already-shown generated image
+    // from rendering it twice (the original duplicate-image bug).
+    if (tool.toolName !== 'generate_image' && tool.toolName !== 'view_image') return
+    const image = tool.image
+    if (!image || 'errorMessage' in image) return
+    const id = image.image_id ?? image.path
+    if (shownImageIds.has(id)) return
+    shownImageIds.add(id)
+    pendingImages.push({ type: 'image', key: `image:${index}:${id}`, index, image })
   }
   const openGroup = (index: number): ProcessNode<T> => {
     if (group) return group
@@ -154,6 +192,7 @@ export function buildChatNodes<T extends GroupableChatItem>(
       const g = openGroup(i)
       g.entries.push({ type: 'tool', key: `tool:${i}`, index: i, item })
       g.lastIndex = i
+      queueGeneratedImage(i, item.tool)
       return
     }
 
@@ -183,6 +222,8 @@ export function buildChatNodes<T extends GroupableChatItem>(
       }
 
       if (hasBody) {
+        closeGroup()
+        flushImages()
         nodes.push({
           type: 'body',
           key: `body:${i}`,
@@ -194,14 +235,20 @@ export function buildChatNodes<T extends GroupableChatItem>(
           model: item.model,
           isFinal: false,
         })
-        closeGroup()
       }
       return
     }
 
+    flushImages()
     nodes.push({ type: 'plain', key: `${item.kind}:${i}`, index: i, item })
     closeGroup()
   })
+  flushImages()
+
+  // A trailing image node is derived from the group it follows; it must not
+  // make the group look finished while the run is still streaming.
+  let liveTail = nodes.length - 1
+  while (liveTail >= 0 && nodes[liveTail]!.type === 'image') liveTail -= 1
 
   nodes.forEach((node, i) => {
     if (node.type !== 'process') return
@@ -212,7 +259,7 @@ export function buildChatNodes<T extends GroupableChatItem>(
           (entry.type === 'tool' && entry.item.tool?.status === 'running') ||
           (entry.type === 'thought' && entry.streaming),
       ) ||
-      (opts.streaming && i === nodes.length - 1)
+      (opts.streaming && i === liveTail)
   })
 
   // Which prose block owns the turn's copy action. Walking backwards, the

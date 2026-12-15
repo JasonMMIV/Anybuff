@@ -9,12 +9,13 @@ import {
   setLearnedContextWindowSink
 } from '@codebuff/sdk'
 import { isSensitiveFile } from '../files/file-filter'
-import { saveTaskCheckpoint, loadTaskRunState, loadSettings, getProviderApiKeyOverrides, getWebSearchConfig, recordProviderModelCapability } from '../settings/settings'
+import { saveTaskCheckpoint, loadTaskRunState, loadSettings, getProviderApiKeyOverrides, getWebSearchConfig, getImageGenerationConfig, recordProviderModelCapability } from '../settings/settings'
 import type { AgentRoute } from '../settings/settings'
 import type { Message as MainAgentHistoryMessage } from '@codebuff/common/types/messages/codebuff-message'
 import { applyMcpServersToAgents, getEnabledMcpServers } from '../mcp/mcp-settings'
 import { bundledAgents } from '../agents/bundled-agents'
 import { loadProjectLocalAgents, type LocalAgentsResult } from '../agents/local-agents'
+import { join } from 'path'
 import {
   applyEvent,
   beginResumeTurn,
@@ -486,6 +487,46 @@ setInteractivePromptEmitter(emitInteractivePrompt)
 /** Normalize the SDK's PrintModeEvent into a compact event the UI can render.
  *  Exported so the host contract tests can pin the wire fields (e.g. the
  *  `/compact` skip message) without spinning up a full run. */
+function extractToolImage(
+  output: unknown,
+): NonNullable<UiEvent['image']> | undefined {
+  if (!Array.isArray(output)) return undefined
+  for (const part of output) {
+    if (!part || typeof part !== 'object') continue
+    const candidate = part as { type?: unknown; value?: unknown }
+    if (candidate.type !== 'json' || !candidate.value || typeof candidate.value !== 'object') {
+      continue
+    }
+    const value = candidate.value as Record<string, unknown>
+    if (typeof value.errorMessage === 'string') {
+      return { errorMessage: value.errorMessage }
+    }
+    if (
+      typeof value.path !== 'string' ||
+      typeof value.mimeType !== 'string' ||
+      typeof value.width !== 'number' ||
+      typeof value.height !== 'number'
+    ) {
+      continue
+    }
+    return {
+      ...(typeof value.image_id === 'string' ? { image_id: value.image_id } : {}),
+      ...(typeof value.image_path === 'string' ? { image_path: value.image_path } : {}),
+      path: value.path,
+      mimeType: value.mimeType,
+      width: value.width,
+      height: value.height,
+      ...(typeof value.model === 'string' ? { model: value.model } : {}),
+      ...(Array.isArray(value.editedFrom)
+        ? { editedFrom: value.editedFrom.filter((id): id is string => typeof id === 'string') }
+        : {}),
+      ...(typeof value.sourcePath === 'string' ? { sourcePath: value.sourcePath } : {}),
+      ...(value.viewed === true ? { viewed: true } : {}),
+    }
+  }
+  return undefined
+}
+
 export function normalizeEvent(event: PrintModeEvent): UiEvent {
   const e = event as unknown as Record<string, unknown>
   const type = String(e.type ?? 'unknown')
@@ -622,6 +663,10 @@ export function normalizeEvent(event: PrintModeEvent): UiEvent {
         const joined = parts.join('\n').slice(0, 4000)
         if (joined && !base.queryIndex) base.message = joined
       }
+      if (base.toolName === 'generate_image' || base.toolName === 'view_image') {
+        const image = extractToolImage(e.output)
+        if (image) base.image = image
+      }
       break
     }
     case 'subagent_start':
@@ -711,6 +756,46 @@ export function getLastLocalAgents(): LocalAgentsResult {
  * (custom agents injected into the coding roots' spawnableAgents) the run
  * itself uses — the @-mention menu must never offer an agent the root
  * cannot actually spawn. */
+const IMAGE_TOOLS = new Set(['generate_image', 'view_image'])
+
+/**
+ * ADR-43 tool surface: roots get the tools only when an image model is
+ * configured; `.agents/` agents must opt in via toolNames; Plan and Chat never
+ * grant them to custom agents. Bundled subagents are always stripped.
+ */
+export function applyImageToolSurface(
+  defs: Record<string, any>,
+  opts: {
+    enabled: boolean
+    customIds: ReadonlySet<string>
+    /**
+     * Build mode grants opted-in `.agents/` agents the image tools; Plan and
+     * Chat runs never do. Passed explicitly (the caller derives it from the UI
+     * mode) so renaming the default root cannot silently kill the opt-in.
+     */
+    customOptIn: boolean
+  },
+): void {
+  // The two roots the generator mounts the tools on (see
+  // scripts/generate-desktop-agents.ts patch #10).
+  const roots = new Set(['base2', 'base-chat'])
+  for (const [id, def] of Object.entries(defs)) {
+    if (!Array.isArray(def.toolNames)) continue
+    const isRoot = roots.has(id)
+    const isCustomOptIn = opts.customOptIn && opts.customIds.has(id)
+    if (!opts.enabled || (!isRoot && !isCustomOptIn)) {
+      const filtered = def.toolNames.filter(
+        (tool: string) => !IMAGE_TOOLS.has(tool),
+      )
+      // Never mutate the shared bundledAgents object: a later run with an
+      // image model must still see the generated toolNames.
+      if (filtered.length !== def.toolNames.length) {
+        defs[id] = { ...def, toolNames: filtered }
+      }
+    }
+  }
+}
+
 export async function buildAgentDefinitions(cwd: string): Promise<{ definitions: Record<string, any>; local: LocalAgentsResult }> {
   const local = await loadProjectLocalAgents(cwd)
   lastLocalAgents = local
@@ -1078,13 +1163,21 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
     // Load custom agents (.agents/). A broken agent file must never block the whole
     // run — fall back to the bundled definitions and report the load failure.
     let definitions: Record<string, any>
+    let customAgentIds: string[] = []
     try {
       const built = await buildAgentDefinitions(cwd)
       definitions = built.definitions
+      customAgentIds = built.local.agents.map((agent) => agent.id)
     } catch (agentLoadError) {
       definitions = bundledAgents
       emit({ type: 'error', message: `Custom agents failed to load: ${agentLoadError instanceof Error ? agentLoadError.message : String(agentLoadError)}` })
     }
+    const imageConfig = getImageGenerationConfig()
+    applyImageToolSurface(definitions, {
+      enabled: Boolean(imageConfig),
+      customIds: new Set(customAgentIds),
+      customOptIn: mode === 'default',
+    })
     const currentSettings = loadSettings()
     // ADR-41: conversation references. The allowlist is the STICKY set — every
     // `@conv:<taskId>` id in this task's user messages plus this payload's ids —
@@ -1353,6 +1446,17 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
         // Web search provider config (provider + optional search API keys).
         // Keys travel via this run-options channel (ADR-12), never process.env.
         webSearch: getWebSearchConfig(),
+        // ADR-43: task-scoped image assets. The host passes the asset dir; the
+        // SDK owns provider resolution, HTTP, manifests and the per-run cap.
+        ...(imageConfig
+          ? {
+              imageGeneration: {
+                model: imageConfig.model,
+                maxPerRun: imageConfig.maxPerRun,
+                outputDir: join(imageConfig.outputDir, taskId),
+              },
+            }
+          : {}),
         // Skills page toggle (skills plan D4): one SDK flag governs BOTH the
         // startup skill loader and fileContext (run-state), so the skill
         // tool's disk lookup always matches the injected list. Default ON —

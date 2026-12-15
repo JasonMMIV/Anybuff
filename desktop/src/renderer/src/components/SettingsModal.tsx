@@ -36,6 +36,11 @@ import {
 import CustomSelect from './CustomSelect'
 import ModelCapabilitiesPanel from './ModelCapabilitiesPanel'
 import { previewNotificationSound } from '../utils/notification-sounds'
+import {
+  imageProfileHintForBaseURL,
+  isImageModelCandidate,
+  parseImageModelRoute,
+} from '../utils/image-models'
 
 type ProviderType = 'openai-compatible' | 'anthropic-compatible'
 type SettingsTab = 'providers' | 'general' | 'theme' | 'routing' | 'agents' | 'search' | 'skills' | 'mcp' | 'capabilities' | 'about' | 'engine'
@@ -415,6 +420,15 @@ export interface LocalAgentItem {
  * ProviderConfig.modelCapabilities shape so declarations survive the
  * draft→payload round-trip (the 2026-09 bug dropped them on every save). */
 interface ProviderModelCapabilities {
+  input?: { image?: boolean; file?: boolean }
+  image?: {
+    sizes?: string[]
+    aspectRatios?: string[]
+    resolution?: '1k' | '2k'
+    params?: Record<string, string | number | boolean>
+    supportsEdit?: boolean
+    editMode?: 'openai-multipart' | 'xai-json'
+  }
   context?: { windowTokens?: number; outputTokens?: number }
   reasoning?: {
     supported?: boolean
@@ -731,6 +745,52 @@ export default function SettingsModal({
   const [titleGenerationEnabled, setTitleGenerationEnabled] = useState(true)
   /** Empty = same as the conversation's own model. */
   const [titleModel, setTitleModel] = useState('')
+  const [imageModel, setImageModel] = useState('')
+  const [imageMaxPerRun, setImageMaxPerRun] = useState(4)
+  const [imageDirty, setImageDirty] = useState(false)
+  const [imageError, setImageError] = useState<string | null>(null)
+  const imageModelOptions = useMemo(() => {
+    // Verified OpenAI/xAI (or user-declared) profiles first; other gateways are
+    // valid but listed after them and tagged unverified.
+    const verified: { value: string; label: string }[] = []
+    const unverified: { value: string; label: string }[] = []
+    for (const provider of providers) {
+      for (const model of provider.models ?? []) {
+        // This picker is for image GENERATION, not vision input. Never list
+        // chat/embedding models just because they accept image input; a
+        // custom image model opts in via modelCapabilities.image.
+        if (!isImageModelCandidate(provider, model)) continue
+        const declared = Boolean(provider.modelCapabilities?.[model]?.image)
+        const verifiedProfile =
+          imageProfileHintForBaseURL(provider.baseURL) !== 'other' || declared
+        const entry = {
+          value: `${provider.id}/${model}`,
+          label: `${provider.label} — ${model}${verifiedProfile ? '' : ' (unverified)'}`,
+        }
+        if (verifiedProfile) verified.push(entry)
+        else unverified.push(entry)
+      }
+    }
+    const options = [{ value: '', label: 'None' }, ...verified, ...unverified]
+    // Preserve a persisted route that no longer matches the filtered list so
+    // the user can see what is saved and deliberately choose None or another
+    // image model. Saving an unrelated setting never clears it.
+    if (imageModel && !options.some((option) => option.value === imageModel)) {
+      options.push({ value: imageModel, label: `${imageModel} (unavailable)` })
+    }
+    return options
+  }, [providers, imageModel])
+  // Model ids can contain `/` (OpenRouter: `google/gemini-...-image`), so
+  // split only on the first separator after the provider id.
+  const { providerId: imageModelProviderId, modelId: imageModelId } =
+    parseImageModelRoute(imageModel)
+  const imageModelProvider = providers.find((p) => p.id === imageModelProviderId)
+  const imageModelAvailable = Boolean(
+    imageModelProvider &&
+      imageModelId &&
+      (imageModelProvider.models ?? []).includes(imageModelId) &&
+      isImageModelCandidate(imageModelProvider, imageModelId),
+  )
   const titleModelOptions = useMemo(() => {
     const options = [{ value: '', label: 'Same as conversation' }]
     for (const provider of providers) {
@@ -960,6 +1020,8 @@ export default function SettingsModal({
           globalSkillsEditable?: boolean
           titleGenerationEnabled?: boolean
           titleModel?: string
+          imageModel?: string
+          imageMaxPerRun?: number
         }
         agentIds?: string[]
       }
@@ -984,6 +1046,10 @@ export default function SettingsModal({
       setGlobalSkillsEditable(s?.globalSkillsEditable ?? false)
       setTitleGenerationEnabled(s?.titleGenerationEnabled ?? true)
       setTitleModel(s?.titleModel ?? '')
+      setImageModel(s?.imageModel ?? '')
+      setImageMaxPerRun(s?.imageMaxPerRun ?? 4)
+      setImageDirty(false)
+      setImageError(null)
       setAllAgentIds(state.agentIds ?? [])
       setCwd((state as { cwd?: string }).cwd ?? '')
       if ((state as { cwd?: string }).cwd) {
@@ -1120,11 +1186,18 @@ export default function SettingsModal({
         globalSkillsEnabled,
         titleGenerationEnabled,
         titleModel: titleModel.trim() ? titleModel : null,
+        ...(imageDirty
+          ? {
+              imageModel: imageModel.trim() ? imageModel : null,
+              imageMaxPerRun,
+            }
+          : {}),
         searchApiKeys: channelSearchKeys,
         deleteSearchKeys
       })) as {
         ok?: boolean
         keyErrors?: string[]
+        imageError?: string
         configHealth?: { dropped?: string[]; rejection?: string }
         settings?: {
           hasProvider?: boolean
@@ -1142,6 +1215,8 @@ export default function SettingsModal({
       }
       const allKeyErrors = [...(result.keyErrors ?? []), ...keyErrors]
       setError(allKeyErrors.length > 0 ? `Saved, but some keys failed: ${allKeyErrors.join(' ')}` : null)
+      setImageError(result.imageError ?? null)
+      if (!result.imageError) setImageDirty(false)
       // Refresh the engine-config health banner from the save round-trip so a
       // dropped provider entry or a rejected write shows up immediately.
       setConfigHealth(result.configHealth ?? null)
@@ -1156,7 +1231,7 @@ export default function SettingsModal({
       console.error('Settings auto-save failed:', err)
       setError(`Save failed: ${message}`)
     }
-  }, [isLoaded, providers, activeModel, reasoningEffort, approvalMode, apiKeys, deleteKeys, agentRouting, webSearchProvider, globalSkillsEnabled, titleGenerationEnabled, titleModel, searchApiKeys, deleteSearchKeys, onSaved])
+  }, [isLoaded, providers, activeModel, reasoningEffort, approvalMode, apiKeys, deleteKeys, agentRouting, webSearchProvider, globalSkillsEnabled, titleGenerationEnabled, titleModel, imageModel, imageMaxPerRun, imageDirty, searchApiKeys, deleteSearchKeys, onSaved])
 
   const isInitialMount = useRef(true)
   useEffect(() => {
@@ -3090,6 +3165,66 @@ export default function SettingsModal({
                     )}
                   </div>
                 )}
+
+                <div className="settings-field-group">
+                  <label className="settings-field-label">Image Generation</label>
+                  <p className="hint">
+                    Choose an image model to let agents generate, edit and view images. Image generation is billed by your provider.
+                  </p>
+                  <label className="settings-field-label">Image Model</label>
+                  <CustomSelect
+                    value={imageModel}
+                    onChange={(value) => {
+                      setImageModel(value)
+                      setImageDirty(true)
+                    }}
+                    fullWidth
+                    options={imageModelOptions}
+                  />
+                  {imageModel && providerHasKey[imageModelProviderId] === false && (
+                    <p className="hint">No API key is stored for this provider yet.</p>
+                  )}
+                  {imageModel && !imageModelAvailable && (
+                    <p className="hint" style={{ color: 'var(--warning, #b8860b)' }}>
+                      The saved image model is not in the image-model list. Pick a listed
+                      image model or None; the current saved route is shown so it is not
+                      silently lost.
+                    </p>
+                  )}
+                  <label className="settings-field-label" style={{ marginTop: 10 }}>
+                    Max images per run
+                  </label>
+                  <CustomSelect
+                    value={String(imageMaxPerRun)}
+                    onChange={(value) => {
+                      setImageMaxPerRun(Number(value) || 4)
+                      setImageDirty(true)
+                    }}
+                    fullWidth
+                    options={Array.from({ length: 10 }, (_, index) => ({
+                      value: String(index + 1),
+                      label: String(index + 1),
+                    }))}
+                  />
+                  {imageError && (
+                    <p className="hint" style={{ color: 'var(--danger, #d9534f)' }}>
+                      {imageError}
+                    </p>
+                  )}
+                  {!imageModel && imageModelOptions.length > 1 && (
+                    <p className="hint">Choose an image model to let agents generate and edit images.</p>
+                  )}
+                  {!imageModel && providers.length === 0 && (
+                    <p className="hint">Add a provider and an image model first.</p>
+                  )}
+                  {!imageModel && providers.length > 0 && imageModelOptions.length === 1 && (
+                    <p className="hint">
+                      No image-generation models are configured. Add an image model to a
+                      provider's model list (for example gpt-image-2.6), or declare
+                      modelCapabilities.image for any model this list misses.
+                    </p>
+                  )}
+                </div>
 
                 <div className="settings-field-group">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>

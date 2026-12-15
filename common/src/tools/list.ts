@@ -12,6 +12,7 @@ import { composioMetaToolParams } from './params/tool/composio'
 import { createPlanParams } from './params/tool/create-plan'
 import { endTurnParams } from './params/tool/end-turn'
 import { findFilesParams } from './params/tool/find-files'
+import { generateImageParams } from './params/tool/generate-image'
 import { globParams } from './params/tool/glob'
 import { gravityIndexParams } from './params/tool/gravity-index'
 import { listDirectoryParams } from './params/tool/list-directory'
@@ -35,6 +36,7 @@ import { suggestFollowupsParams } from './params/tool/suggest-followups'
 import { taskCompletedParams } from './params/tool/task-completed'
 import { thinkDeeplyParams } from './params/tool/think-deeply'
 import { updateSubgoalParams } from './params/tool/update-subgoal'
+import { viewImageParams } from './params/tool/view-image'
 import { webSearchParams } from './params/tool/web-search'
 import { writeFileParams } from './params/tool/write-file'
 import { writeTodosParams } from './params/tool/write-todos'
@@ -54,6 +56,7 @@ export const toolParams = {
   create_plan: createPlanParams,
   end_turn: endTurnParams,
   find_files: findFilesParams,
+  generate_image: generateImageParams,
   glob: globParams,
   gravity_index: gravityIndexParams,
   list_directory: listDirectoryParams,
@@ -77,6 +80,7 @@ export const toolParams = {
   task_completed: taskCompletedParams,
   think_deeply: thinkDeeplyParams,
   update_subgoal: updateSubgoalParams,
+  view_image: viewImageParams,
   web_search: webSearchParams,
   write_file: writeFileParams,
   write_todos: writeTodosParams,

@@ -21,6 +21,20 @@
  * serializer stays backward compatible; the dialog passes its own defaults.
  */
 
+/** ADR-43 image metadata; never base64 pixels. */
+export interface ExportToolImage {
+  image_id?: string
+  image_path?: string
+  path?: string
+  mimeType?: string
+  width?: number
+  height?: number
+  model?: string
+  editedFrom?: string[]
+  sourcePath?: string
+  viewed?: boolean
+}
+
 /** Minimal structural view of a persisted transcript tool entry. */
 export interface ExportToolMessage {
   toolName?: string
@@ -31,6 +45,7 @@ export interface ExportToolMessage {
   todos?: Array<{ task: string; completed?: boolean }> | null
   toolInput?: unknown
   blockedPaths?: string[]
+  image?: ExportToolImage | { errorMessage: string }
 }
 
 /** Minimal structural view of a persisted transcript message we can serialize. */
@@ -102,6 +117,23 @@ function fence(content: string, lang = ''): string {
   // Avoid breaking out of the fence if the content itself contains ```.
   const ticks = content.includes('```') ? '````' : '```'
   return `${ticks}${lang}\n${content}\n${ticks}`
+}
+
+function exportImageMetadata(tool: ExportToolMessage): ExportToolImage | null {
+  const image = tool.image
+  if (!image || 'errorMessage' in image) return null
+  return {
+    ...(image.image_id ? { image_id: image.image_id } : {}),
+    ...(image.image_path ? { image_path: image.image_path } : {}),
+    ...(image.path ? { path: image.path } : {}),
+    ...(image.mimeType ? { mimeType: image.mimeType } : {}),
+    ...(typeof image.width === 'number' ? { width: image.width } : {}),
+    ...(typeof image.height === 'number' ? { height: image.height } : {}),
+    ...(image.model ? { model: image.model } : {}),
+    ...(image.editedFrom?.length ? { editedFrom: [...image.editedFrom] } : {}),
+    ...(image.sourcePath ? { sourcePath: image.sourcePath } : {}),
+    ...(image.viewed !== undefined ? { viewed: image.viewed } : {}),
+  }
 }
 
 function renderToolInput(input: unknown): string {
@@ -467,6 +499,15 @@ function toolParams(tool: ExportToolMessage, includeReasoning: boolean): string 
       push(input?.path)
       push(input?.newPath)
       break
+    case 'generate_image':
+      push(input?.prompt)
+      push(input?.aspect_ratio)
+      if (input?.image_path) push(input.image_path)
+      if (Array.isArray(input?.image_ids)) pushPaths(input.image_ids)
+      break
+    case 'view_image':
+      push(input?.image_id ?? input?.image_path ?? 'list images')
+      break
     case 'think_deeply':
       // The thought IS reasoning — honour the dialog's reasoning opt-in even
       // though it arrives as a tool argument.
@@ -676,6 +717,14 @@ function renderToolSummary(
   const params = toolParams(tool, options.includeReasoning)
   out.push(`**🛠 ${display}**${params ? ` ${params}` : ''} → ${summarizeResultStatus(tool)}`)
 
+  const image = exportImageMetadata(tool)
+  if (image) {
+    out.push(
+      `> _Image: ${image.image_id ?? image.image_path ?? image.path ?? 'image'}` +
+        `${image.editedFrom?.length ? ` (edited from ${image.editedFrom.join(', ')})` : ''}_`,
+    )
+  }
+
   if (tool.blockedPaths?.length) {
     out.push(`> _Blocked by the sensitive-file filter: ${tool.blockedPaths.join(', ')}_`)
   }
@@ -820,6 +869,10 @@ function renderToolMessage(
   if (hasOutput) {
     const rendered = renderToolOutput(detail)
     out.push(fence(rendered.body, rendered.lang))
+  }
+  const image = exportImageMetadata(tool)
+  if (image) {
+    out.push('**Image metadata**', fence(JSON.stringify(image, null, 2), 'json'))
   }
 }
 

@@ -46,6 +46,21 @@ export interface UiEvent {
   toolInput?: Record<string, unknown>
   /** #12 read_files 中被 isSensitiveFile 擋住的路徑（UI 畫刪除線 + blocked 徽章）。 */
   blockedPaths?: string[]
+  /** ADR-43: generated/viewed image metadata (never base64). */
+  image?:
+    | {
+        image_id?: string
+        image_path?: string
+        path: string
+        mimeType: string
+        width: number
+        height: number
+        model?: string
+        editedFrom?: string[]
+        sourcePath?: string
+        viewed?: boolean
+      }
+    | { errorMessage: string }
   raw?: unknown
   /* auto_retry events */
   attempt?: number

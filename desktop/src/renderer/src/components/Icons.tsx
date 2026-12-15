@@ -441,6 +441,29 @@ export function BoltIcon(props: IconProps) {
   )
 }
 
+/** Picture frame with a sun and mountain (generate_image). */
+export function ImageIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2.5" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="m21 15-4.5-4.5L7 21" />
+    </svg>
+  )
+}
+
+/** Eye (view_image) — the image the agent actually looked at. */
+export function EyeIcon(props: IconProps) {
+  const b = base(props)
+  return (
+    <svg {...b} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 12S5.5 5.5 12 5.5 21.5 12 21.5 12 18.5 18.5 12 18.5 2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  )
+}
+
 export function TerminalIcon(props: IconProps) {
   const b = base(props)
   return (

@@ -13,7 +13,11 @@ import {
   setTaskTitle,
   updateTaskSelection
 } from '../settings/settings'
+import { writeFileAtomic } from '../files/atomic-write'
 import { taskDisplayTitle } from './task-title'
+import { hostPaths } from '../env'
+import { cpSync, existsSync, readFileSync, rmSync } from 'fs'
+import { join } from 'path'
 import {
   COMPACT_SKIPPED_ACTION,
   COMPACT_SKIPPED_MESSAGE,
@@ -221,7 +225,12 @@ export function applyEvent(taskId: string, ev: StoreEvent): void {
       if (idx >= 0) {
         const item = entry.transcript[idx]
         if (item.kind === 'tool' && item.tool) {
-          item.tool = { ...item.tool, status: 'done', detail: ev.message ?? ev.status ?? item.tool.status }
+          item.tool = {
+            ...item.tool,
+            status: 'done',
+            detail: ev.message ?? ev.status ?? item.tool.status,
+            ...(ev.image ? { image: ev.image } : {}),
+          }
           item.updatedAt = Date.now()
         }
       }
@@ -821,6 +830,114 @@ export type ForkSessionResult =
   | { ok: true; taskId: string }
   | { ok: false; error: string }
 
+/** Rewrite task-dir prefixes in tool/image metadata without touching other text. */
+function rewriteImagePaths(
+  transcript: TaskMessage[],
+  from: string,
+  to: string,
+): void {
+  const sources = [from, from.replace(/\\/g, '/')]
+  const targets = [to, to.replace(/\\/g, '/')]
+  const replace = (value: string): string => {
+    let next = value
+    for (let i = 0; i < sources.length; i++) {
+      next = next.split(sources[i]!).join(targets[i]!)
+    }
+    return next
+  }
+
+  // Only touch image metadata and `tool.detail` (derived tool output, never
+  // user/assistant prose): a quoted path in the conversation belongs to the
+  // user, not to the fork's assets.
+  for (const item of transcript) {
+    const tool = item.tool
+    if (!tool) continue
+    const image = tool.image
+    if (image && !('errorMessage' in image)) {
+      image.path = replace(image.path)
+      if (image.image_path) image.image_path = replace(image.image_path)
+    }
+    if (typeof tool.detail === 'string') {
+      tool.detail = replace(tool.detail)
+    }
+  }
+}
+
+/**
+ * A fork only owns the assets its copied transcript can still reference.
+ * Copying the whole source manifest would let the forked conversation list
+ * images that were generated after its fork point (and never existed on this
+ * branch). Attachments are kept unconditionally: their ids can live in the
+ * run state's user-message content even when no tool card shows them.
+ */
+function pruneForkedImageManifest(targetDir: string, transcript: TaskMessage[]): void {
+  const manifestFile = join(targetDir, 'manifest.json')
+  if (!existsSync(manifestFile)) return
+  try {
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf-8')) as {
+      images?: Record<
+        string,
+        { source?: string; sourceImageIds?: string[] } | undefined
+      >
+    }
+    const images = manifest.images
+    if (!images || typeof images !== 'object') return
+
+    const referenced = new Set<string>()
+    const addId = (value: unknown): void => {
+      if (typeof value === 'string' && value.startsWith('img_')) {
+        referenced.add(value)
+      }
+    }
+    for (const item of transcript) {
+      const image = item.tool?.image
+      if (image && !('errorMessage' in image)) {
+        addId(image.image_id)
+        for (const id of image.editedFrom ?? []) addId(id)
+      }
+      const input = item.tool?.toolInput
+      if (input && Array.isArray(input.image_ids)) {
+        for (const id of input.image_ids) addId(id)
+      }
+      // A view_image list result carries ids only in its JSON detail.
+      if (typeof item.tool?.detail === 'string') {
+        for (const match of item.tool.detail.matchAll(/\bimg_[0-9a-f]{20}\b/g)) {
+          referenced.add(match[0])
+        }
+      }
+    }
+
+    const keep = new Set<string>()
+    const visit = (id: string): void => {
+      if (keep.has(id)) return
+      const entry = images[id]
+      if (!entry) return
+      keep.add(id)
+      for (const source of entry.sourceImageIds ?? []) visit(source)
+    }
+    for (const id of referenced) visit(id)
+    for (const [id, entry] of Object.entries(images)) {
+      if (entry?.source === 'attachment') keep.add(id)
+    }
+
+    const pruned = Object.fromEntries(
+      Object.entries(images).filter(([id]) => keep.has(id)),
+    )
+    if (Object.keys(pruned).length === Object.keys(images).length) return
+    writeFileAtomic(
+      manifestFile,
+      JSON.stringify({ ...manifest, images: pruned }, null, 2),
+    )
+  } catch (error) {
+    // The fork still works with extra manifest entries; never fail it over
+    // best-effort pruning.
+    console.warn(
+      '[anybuff-fork] could not prune image manifest:',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+}
+
 /**
  * Copy a conversation up to (and including) the clicked message into a new
  * task under the same project — the AnyBuff equivalent of OmniChat's
@@ -887,10 +1004,27 @@ export function forkSession(
   const title = forkTaskTitle(taskDisplayTitle(record.task))
   const newTaskId = makeTaskId()
 
+  // ADR-43: image assets are task-owned. Copy before the transcript so a fork
+  // can never reference files that were left behind; a copy failure aborts the
+  // fork and removes the partial directory.
+  const sourceImages = join(hostPaths().dataDir, 'images', taskId)
+  const targetImages = join(hostPaths().dataDir, 'images', newTaskId)
+  if (existsSync(sourceImages)) {
+    try {
+      cpSync(sourceImages, targetImages, { recursive: true })
+    } catch {
+      try { rmSync(targetImages, { recursive: true, force: true }) } catch { /* ignore */ }
+      return { ok: false, error: 'Could not copy image assets' }
+    }
+    rewriteImagePaths(cloned, sourceImages, targetImages)
+    pruneForkedImageManifest(targetImages, cloned)
+  }
+
   // Files first: a failed write must not leave an empty task record behind.
   // saveTaskTranscript/saveTaskRunState only touch task metadata when the task
   // already exists, so the record is born in getOrCreateSession below.
   if (!saveTaskTranscript(newTaskId, cloned)) {
+    try { rmSync(targetImages, { recursive: true, force: true }) } catch { /* ignore */ }
     return { ok: false, error: 'Could not save the forked conversation' }
   }
   const sourceRunState = entry?.runState ?? loadTaskRunState(taskId)

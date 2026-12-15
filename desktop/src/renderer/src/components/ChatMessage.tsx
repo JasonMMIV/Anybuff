@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../utils/markdown'
 import ImageLightbox from './ImageLightbox'
 import {
@@ -9,11 +9,13 @@ import {
   ChevronDownIcon,
   CopyIcon,
   EditIcon,
+  EyeIcon,
   FileIcon,
   FolderIcon,
   ForkIcon,
   GaugeIcon,
   GlobeIcon,
+  ImageIcon,
   LayersIcon,
   LinkIcon,
   ListIcon,
@@ -32,6 +34,19 @@ export interface TodoTodo {
   completed: boolean
 }
 
+export interface ToolImage {
+  image_id?: string
+  image_path?: string
+  path: string
+  mimeType: string
+  width: number
+  height: number
+  model?: string
+  editedFrom?: string[]
+  sourcePath?: string
+  viewed?: boolean
+}
+
 export interface ToolItem {
   toolName: string
   status: 'running' | 'done' | 'error' | 'interrupted'
@@ -46,6 +61,8 @@ export interface ToolItem {
   toolInput?: Record<string, unknown>
   /** #12 read_files 中被敏感檔過濾擋住的路徑（UI 畫刪除線 + blocked 徽章）。 */
   blockedPaths?: string[]
+  /** ADR-43 generated/viewed image metadata (no base64; preview loads lazily). */
+  image?: ToolImage | { errorMessage: string }
 }
 
 /* ─── #12 工具具名卡片：語意化標題規格表 ─── */
@@ -96,6 +113,12 @@ function toolIcon(name: string): React.ReactNode {
       return <SpecialistIcon size={16} />
     case 'render_ui':
       return <PanelLeftIcon size={16} />
+    // ADR-43 image tools: a picture frame for generation and an eye for
+    // viewing — the generic bolt fallback misread both.
+    case 'generate_image':
+      return <ImageIcon size={16} />
+    case 'view_image':
+      return <EyeIcon size={16} />
     // ADR-41: reading a referenced conversation is a conversation action — a
     // speech bubble, not the generic bolt the unknown-tool fallback uses.
     case 'read_conversation':
@@ -136,6 +159,8 @@ function toolLabel(name: string): string {
     case 'spawn_agents': return 'Spawn agents'
     case 'render_ui': return 'Render UI'
     case 'read_conversation': return 'Read conversation'
+    case 'generate_image': return 'Generate image'
+    case 'view_image': return 'View image'
     default:
       // MCP tools: `context7__fetch_docs` → `context7 · fetch docs`
       const sep = name.indexOf('__')
@@ -181,6 +206,27 @@ function toolSummaryChips(tool: ToolItem): { text: string; blocked?: boolean }[]
     if (typeof v === 'string' && v.trim()) chips.push({ text: v })
   }
   switch (tool.toolName) {
+    case 'generate_image': {
+      push(input.prompt)
+      push(input.aspect_ratio)
+      if (input.image_path) push(input.image_path)
+      const image = tool.image
+      if (image && !('errorMessage' in image)) {
+        if (image.editedFrom?.length) {
+          chips.push({ text: `edited from ${image.editedFrom.join(', ')}` })
+        }
+        if (image.sourcePath) chips.push({ text: `from ${image.sourcePath}` })
+      }
+      return chips
+    }
+    case 'view_image': {
+      push(input.image_id ?? input.image_path ?? 'list images')
+      const image = tool.image
+      if (image && !('errorMessage' in image) && image.image_id && !input.image_id) {
+        chips.push({ text: image.image_id })
+      }
+      return chips
+    }
     case 'read_files':
     case 'read_subtree': {
       const paths = Array.isArray(input.paths) ? (input.paths as string[]) : []
@@ -551,8 +597,14 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
   const name = tool.toolName ?? 'tool'
   const isAgentCard = name.startsWith('agent:')
 
-  const hasDetail = Boolean(tool.detail?.trim())
+  // A successful image result owns its metadata in the conversation image row;
+  // expanding the tool card would only repeat the same JSON.
+  const hasImageSummary = Boolean(tool.image && !('errorMessage' in tool.image))
+  const hasDetail = Boolean(tool.detail?.trim()) && !hasImageSummary
   const hasTodos = name === 'write_todos' && Array.isArray(tool.todos) && tool.todos.length > 0
+  // With the metadata moved to the conversation image row there is nothing to
+  // expand — keep the header non-interactive instead of opening an empty body.
+  const expandable = hasTodos || hasDetail
   // Skip parsing/formatting entirely while the card stays collapsed
   const webResults = open && hasDetail && isSearchTool(name) ? parseWebResults(tool.detail ?? '') : null
   // ADR-41: show the referenced conversation's text, not a quote-escaped JSON blob.
@@ -585,7 +637,11 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
 
   return (
     <div className={`tool-card ${tool.status}${running ? ' running' : ''}`}>
-      <div className="tool-card-head" onClick={() => setOpen((o) => !o)}>
+      <div
+        className="tool-card-head"
+        onClick={expandable ? () => setOpen((o) => !o) : undefined}
+        style={expandable ? undefined : { cursor: 'default' }}
+      >
         {running && <span className="tool-spinner">⟳</span>}
         <span className="tool-icon" aria-hidden="true">{icon}</span>
         <span className="tool-name">{label}</span>
@@ -649,6 +705,171 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
           )}
         </div>
       ) : null}
+    </div>
+  )
+})
+
+/* ─── Generated images in the conversation body ─── */
+
+/** A generated image is conversation content, not a folded process step. The
+ *  tool card keeps the prompt/chips; this row owns the picture and its actions.
+ *  Base64 never enters the transcript — previews are read lazily and kept in a
+ *  tiny module cache so remounts do not re-read the same file. */
+const IMAGE_DATA_CACHE_LIMIT = 8
+const imageDataCache = new Map<string, string>()
+
+function cacheImageData(path: string, dataUrl: string): void {
+  imageDataCache.set(path, dataUrl)
+  while (imageDataCache.size > IMAGE_DATA_CACHE_LIMIT) {
+    const oldest = imageDataCache.keys().next().value
+    if (oldest === undefined) break
+    imageDataCache.delete(oldest)
+  }
+}
+
+export const ImageMessage = memo(function ImageMessage({ image }: { image: ToolImage }) {
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const [visible, setVisible] = useState(() => imageDataCache.has(image.path))
+  const [src, setSrc] = useState<string | null>(() => imageDataCache.get(image.path) ?? null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [preview, setPreview] = useState(false)
+
+  // Long transcripts replay every tool card; only pull an image's base64 once
+  // the row approaches the viewport. The module cache keeps remounts cheap.
+  useEffect(() => {
+    if (visible) return
+    const host = hostRef.current
+    if (!host || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        setVisible(true)
+        observer.disconnect()
+      },
+      { rootMargin: '400px 0px' },
+    )
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible || src) return
+    let cancelled = false
+    setLoadError(null)
+    const api = (window as unknown as {
+      AnyBuff?: { readFileData?: (path: string) => Promise<unknown> }
+    }).AnyBuff
+    if (!api?.readFileData) {
+      setLoadError('Image preview is unavailable in this shell.')
+      return
+    }
+    void Promise.resolve(api.readFileData(image.path))
+      .then((result) => {
+        if (cancelled || !result || typeof result !== 'object') return
+        const data = result as {
+          ok?: boolean
+          kind?: string
+          mime?: string
+          base64?: string
+        }
+        if (data.ok && data.kind === 'image' && data.mime && data.base64) {
+          const dataUrl = `data:${data.mime};base64,${data.base64}`
+          cacheImageData(image.path, dataUrl)
+          setSrc(dataUrl)
+          return
+        }
+        setLoadError(
+          data.ok === false && typeof (result as { error?: unknown }).error === 'string'
+            ? String((result as { error: string }).error)
+            : 'Preview unavailable for this image.',
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError('Preview unavailable for this image.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [image.path, src, visible])
+
+  const imageId = image.image_id
+  const label = imageId ?? image.image_path ?? 'image'
+  const title = image.viewed ? 'Viewed image' : 'Generated image'
+  const HeaderIcon = image.viewed ? EyeIcon : ImageIcon
+  const tooLarge = Boolean(loadError && /larger than 8 mb/i.test(loadError))
+
+  const copy = (value: string): void => {
+    void navigator.clipboard.writeText(value)
+  }
+
+  const openExternal = (): void => {
+    const open = (window as unknown as {
+      AnyBuff?: { openPathExternal?: (path: string) => Promise<unknown> }
+    }).AnyBuff?.openPathExternal
+    void open?.(image.path)
+  }
+
+  return (
+    <div className="msg-row assistant" ref={hostRef}>
+      <div className="image-message">
+        <div className="image-message-head">
+          <span className="image-message-icon" aria-hidden="true"><HeaderIcon size={15} /></span>
+          <span className="image-message-title">{title}</span>
+          {image.model && (
+            <span className="image-message-model" title={image.model}>{image.model}</span>
+          )}
+        </div>
+
+        {src ? (
+          <button
+            type="button"
+            className="image-message-frame"
+            title="Click to enlarge"
+            aria-label="Open image preview"
+            onClick={() => setPreview(true)}
+          >
+            <img src={src} alt={label} loading="lazy" draggable={false} />
+          </button>
+        ) : (
+          <div className={`image-message-status${loadError ? ' error' : ''}`}>
+            {loadError
+              ? tooLarge
+                ? `Image saved at ${image.path} (too large to preview)`
+                : loadError
+              : 'Loading image…'}
+          </div>
+        )}
+
+        <div className="image-message-meta">
+          <span>{image.width}×{image.height}</span>
+          <span>{image.mimeType}</span>
+          {imageId && <span className="image-message-id">{imageId}</span>}
+          {image.editedFrom?.length ? (
+            <span>edited from {image.editedFrom.join(', ')}</span>
+          ) : null}
+          {image.sourcePath ? <span>from {image.sourcePath}</span> : null}
+        </div>
+
+        <div className="image-message-actions">
+          {imageId && (
+            <button className="mini-btn" onClick={() => copy(imageId)}>
+              Copy image ID
+            </button>
+          )}
+          <button className="mini-btn" onClick={() => copy(image.path)}>
+            Copy path
+          </button>
+          <button className="mini-btn" onClick={openExternal}>
+            Open
+          </button>
+        </div>
+      </div>
+      {preview && src && (
+        <ImageLightbox src={src} alt={label} onClose={() => setPreview(false)} />
+      )}
     </div>
   )
 })

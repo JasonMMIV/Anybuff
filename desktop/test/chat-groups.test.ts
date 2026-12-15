@@ -14,7 +14,18 @@ interface Item extends GroupableChatItem {
   kind: string
   text?: string
   reasoning?: string
-  tool?: { status?: string }
+  tool?: {
+    status?: string
+    toolName?: string
+    image?: {
+      image_id?: string
+      path: string
+      mimeType: string
+      width: number
+      height: number
+      viewed?: boolean
+    } | { errorMessage: string }
+  }
 }
 
 const user = (text: string): Item => ({ kind: 'user', text })
@@ -24,6 +35,14 @@ const assistant = (text: string, reasoning?: string): Item => ({
   reasoning,
 })
 const tool = (status: string): Item => ({ kind: 'tool', tool: { status } })
+
+const generatedImage = (id: string) => ({
+  image_id: id,
+  path: `/tmp/${id}.png`,
+  mimeType: 'image/png',
+  width: 640,
+  height: 480,
+})
 
 const types = (nodes: ChatNode<Item>[]): string[] =>
   nodes.map((node) => node.type)
@@ -70,6 +89,79 @@ describe('buildChatNodes', () => {
     expect(body.index).toBe(4)
     expect(body.text).toBe('Done.')
     expect(body.streaming).toBe(false)
+  })
+
+  test('generated images render in the main timeline, after the process group', () => {
+    const items: Item[] = [
+      user('Draw a cat'),
+      {
+        kind: 'tool',
+        tool: {
+          status: 'done',
+          toolName: 'generate_image',
+          image: generatedImage('img_00000000000000000001'),
+        },
+      },
+      assistant('Here it is.'),
+    ]
+
+    const nodes = buildChatNodes(items, { streaming: false })
+
+    expect(types(nodes)).toEqual(['plain', 'process', 'image', 'body'])
+    const image = nodes[2]
+    if (image.type !== 'image') throw new Error('expected an image node')
+    expect(image.image.image_id).toBe('img_00000000000000000001')
+    expect(asGroup(nodes[1]).entries).toHaveLength(1)
+  })
+
+  test('view_image and a repeated image id never add a second image row', () => {
+    const image = generatedImage('img_00000000000000000002')
+    const items: Item[] = [
+      { kind: 'tool', tool: { status: 'done', toolName: 'generate_image', image } },
+      { kind: 'tool', tool: { status: 'done', toolName: 'view_image', image } },
+      assistant('Done.'),
+    ]
+
+    const nodes = buildChatNodes(items, { streaming: false })
+
+    expect(types(nodes)).toEqual(['process', 'image', 'body'])
+  })
+
+  test('a standalone view_image result also surfaces as a conversation image', () => {
+    const image = { ...generatedImage('img_00000000000000000003'), viewed: true }
+    const items: Item[] = [
+      { kind: 'tool', tool: { status: 'done', toolName: 'view_image', image } },
+      assistant('I can see it.'),
+    ]
+
+    const nodes = buildChatNodes(items, { streaming: false })
+
+    expect(types(nodes)).toEqual(['process', 'image', 'body'])
+  })
+
+  test('different generated images each get their own row', () => {
+    const items: Item[] = [
+      {
+        kind: 'tool',
+        tool: {
+          status: 'done',
+          toolName: 'generate_image',
+          image: generatedImage('img_00000000000000000004'),
+        },
+      },
+      {
+        kind: 'tool',
+        tool: {
+          status: 'done',
+          toolName: 'generate_image',
+          image: generatedImage('img_00000000000000000006'),
+        },
+      },
+    ]
+
+    const nodes = buildChatNodes(items, { streaming: false })
+
+    expect(types(nodes)).toEqual(['process', 'image', 'image'])
   })
 
   test('a body block closes the group, so a later run opens a new one', () => {
@@ -160,6 +252,22 @@ describe('buildChatNodes', () => {
     expect(
       asGroup(buildChatNodes([tool('done')], { streaming: true })[0]).live,
     ).toBe(true)
+
+    // A trailing image is derived from the group; it must not end the live
+    // state while the run is still streaming.
+    const withImage: Item[] = [
+      {
+        kind: 'tool',
+        tool: {
+          status: 'done',
+          toolName: 'generate_image',
+          image: generatedImage('img_00000000000000000005'),
+        },
+      },
+    ]
+    const generated = buildChatNodes(withImage, { streaming: true })
+    expect(types(generated)).toEqual(['process', 'image'])
+    expect(asGroup(generated[0]).live).toBe(true)
 
     // The answer arrived → that segment is finished even while the run streams.
     const answered = buildChatNodes([tool('done'), assistant('Answer')], {

@@ -16,6 +16,7 @@ import {
   updateAgentRouting,
   updateRunGuardrails,
   setTitleSettings,
+  setImageSettings,
   saveSearchApiKey,
   isWebSearchProviderId,
   setWebSearchProvider,
@@ -66,6 +67,10 @@ export interface SaveSettingsPayload {
   titleGenerationEnabled?: boolean
   /** `${providerId}/${model}`; null clears back to same-as-conversation. */
   titleModel?: string | null
+  /** ADR-43: image model (`${providerId}/${model}`; null clears). */
+  imageModel?: string | null
+  /** ADR-43: per-run image cap (1–10). */
+  imageMaxPerRun?: number
 }
 
 /**
@@ -162,6 +167,14 @@ export async function saveSettings(payload: SaveSettingsPayload): Promise<unknow
   if (payload.titleGenerationEnabled !== undefined || payload.titleModel !== undefined) {
     setTitleSettings({ enabled: payload.titleGenerationEnabled, model: payload.titleModel })
   }
+  let imageError: string | undefined
+  if (payload.imageModel !== undefined || payload.imageMaxPerRun !== undefined) {
+    const result = setImageSettings({
+      ...(payload.imageModel !== undefined ? { model: payload.imageModel } : {}),
+      ...(payload.imageMaxPerRun !== undefined ? { maxPerRun: payload.imageMaxPerRun } : {}),
+    })
+    imageError = result.error
+  }
   if (payload.searchApiKeys) {
     for (const [provider, key] of Object.entries(payload.searchApiKeys)) {
       if (!key || !isWebSearchProviderId(provider)) continue
@@ -195,6 +208,7 @@ export async function saveSettings(payload: SaveSettingsPayload): Promise<unknow
   return {
     ok: true,
     ...(keyErrors.length > 0 ? { keyErrors } : {}),
+    ...(imageError ? { imageError } : {}),
     // A rejected or degraded engine-config write must never be console-only:
     // the renderer surfaces this on the Model & Provider page (2026-09-15).
     ...configHealthField(),

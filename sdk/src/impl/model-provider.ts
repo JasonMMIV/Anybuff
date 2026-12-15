@@ -595,6 +595,37 @@ function isLikelyNonVisionModelName(modelNames: string): boolean {
   )
 }
 
+/** Public vision probe for the image seam: fail-closed (unknown ≠ yes). */
+export function resolveModelVisionSupport(params: {
+  agentId?: string
+  model?: string
+  preferModelParam?: boolean
+}): VisionSupport {
+  const loadedConfig = loadProviderConfigSync()
+  const effectiveModel = resolveConfiguredAgentModelConfig({
+    agentId: params.agentId,
+    model: params.model,
+    loadedConfig,
+    preferModelParam: params.preferModelParam,
+  }).model
+  let configured: ResolvedProviderModel | undefined
+  try {
+    configured = resolveConfiguredProviderModel({
+      model: effectiveModel,
+      loadedConfig,
+      apiKeyOverrides: injectedApiKeyOverrides,
+    })
+  } catch {
+    return 'unknown'
+  }
+  if (!configured) return 'unknown'
+  return getModelVisionSupport({
+    configuredProviderModel: configured,
+    effectiveModel,
+    loadedConfig,
+  })
+}
+
 function getModelVisionSupport(params: {
   configuredProviderModel: ResolvedProviderModel
   effectiveModel: string

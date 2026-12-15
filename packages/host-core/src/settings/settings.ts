@@ -1,4 +1,8 @@
 import { writeFileAtomic } from '../files/atomic-write'
+import {
+  isImageModelCandidate,
+  parseImageModelRoute,
+} from '@codebuff/common/util/image-models'
 import { taskDisplayTitle } from '../sessions/task-title'
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
@@ -89,6 +93,17 @@ export interface ProviderConfig {
    *  the generated anybuff.json so the SDK reads it; never set by hand here —
    *  explicit anybuff.json entries still win at resolution time. */
   modelCapabilities?: Record<string, {
+    /** Vision/file input declarations (ADR-43 view_image gate). */
+    input?: { image?: boolean; file?: boolean }
+    /** Image-generation declarations (ADR-43; ADR-31 keeps catalog read-only). */
+    image?: {
+      sizes?: string[]
+      aspectRatios?: string[]
+      resolution?: '1k' | '2k'
+      params?: Record<string, string | number | boolean>
+      supportsEdit?: boolean
+      editMode?: 'openai-multipart' | 'xai-json'
+    }
     context?: { windowTokens?: number; outputTokens?: number }
     /** ADR-25: declared reasoning ladders flow through to anybuff.json and
      * the Desktop menus (explicit declarations win over the SDK seed table). */
@@ -228,6 +243,10 @@ export interface AppSettings {
   titleGenerationEnabled: boolean
   /** `${providerId}/${model}`; absent = same as the conversation's model. */
   titleModel?: string
+  /** `${providerId}/${model}` used by generate_image. Absent = image tools off. */
+  imageModel?: string
+  /** Per-run image cap (1–10, default 4). */
+  imageMaxPerRun: number
 }
 
 const SETTINGS_FILE = 'AnyBuff-app-settings.json'
@@ -264,6 +283,10 @@ interface PersistedSettings {
   titleGenerationEnabled?: boolean
   /** `${providerId}/${model}`; absent = same as the conversation's model. */
   titleModel?: string
+  /** `${providerId}/${model}` used by generate_image. Absent = image tools off. */
+  imageModel?: string
+  /** Per-run image cap (1–10, default 4). */
+  imageMaxPerRun?: number
 }
 
 const DEFAULT_PROVIDERS: ProviderConfig[] = [
@@ -373,7 +396,8 @@ function defaultSettings(): PersistedSettings {
     globalSkillsEnabled: true,
     maxAgentSteps: 0,
     costMode: 'normal',
-    titleGenerationEnabled: true
+    titleGenerationEnabled: true,
+    imageMaxPerRun: 4
   }
 }
 
@@ -442,6 +466,14 @@ export function loadSettings(): PersistedSettings {
     }
     if (typeof parsed.titleModel === 'string' && parsed.titleModel.trim()) {
       base.titleModel = parsed.titleModel.trim()
+    }
+    // ADR-43 image generation: preserve an invalid/stale route here; the run
+    // seam ignores it and strips the tools. Only an explicit None clears it.
+    if (typeof parsed.imageModel === 'string' && parsed.imageModel.trim()) {
+      base.imageModel = parsed.imageModel.trim()
+    }
+    if (typeof parsed.imageMaxPerRun === 'number' && Number.isFinite(parsed.imageMaxPerRun)) {
+      base.imageMaxPerRun = Math.min(10, Math.max(1, Math.floor(parsed.imageMaxPerRun)))
     }
     // #17 run guardrails (clamped so a corrupt settings file can never send
     // a runaway or negative step cap into the SDK).
@@ -819,6 +851,8 @@ export function getAppSettings(): AppSettings {
     modelCatalogOnline: s.modelCatalogOnline !== false,
     titleGenerationEnabled: s.titleGenerationEnabled !== false,
     titleModel: s.titleModel,
+    imageModel: s.imageModel,
+    imageMaxPerRun: Math.min(10, Math.max(1, s.imageMaxPerRun ?? 4)),
     reasoningLadders: buildReasoningLadders(s.providers),
     webSearchHasKey: Object.fromEntries(
       WEB_SEARCH_PROVIDER_IDS.map((id) => [
@@ -1029,6 +1063,95 @@ export function setTitleSettings(patch: { enabled?: boolean; model?: string | nu
   // Settings auto-saves every debounce; skip the second atomic write when the
   // title fields did not actually change.
   if (changed) saveSettings(s)
+}
+
+/**
+ * ADR-43: persist the image model + per-run cap. Only an explicit `model:
+ * null` (the UI's None) clears the model; a stale/invalid route keeps the old
+ * value and lets the run seam ignore it, so saving Theme can never silently
+ * drop the image model.
+ */
+export function setImageSettings(patch: {
+  model?: string | null
+  maxPerRun?: number
+}): { error?: string } {
+  const s = loadSettings()
+  let changed = false
+
+  if (patch.model === null) {
+    if (s.imageModel !== undefined) {
+      delete s.imageModel
+      changed = true
+    }
+  } else if (typeof patch.model === 'string') {
+    const model = patch.model.trim()
+    if (!model) {
+      if (s.imageModel !== undefined) {
+        delete s.imageModel
+        changed = true
+      }
+    } else {
+      const { providerId, modelId } = parseImageModelRoute(model)
+      const provider = s.providers.find((p) => p.id === providerId)
+      // A stale route is preserved (Theme saves must not drop it) even when
+      // its provider/model no longer exists. Only a newly selected route has
+      // to pass the shared image-model classifier.
+      const existing = s.imageModel === model
+      if (!provider || !modelId || !provider.models.includes(modelId)) {
+        if (!existing) {
+          return {
+            error: `Image model '${model}' is not in the provider's model list.`,
+          }
+        }
+      } else if (!isImageModelCandidate(provider, modelId) && !existing) {
+        return {
+          error: `'${model}' is not an image-generation model. Declare modelCapabilities.image for a custom image model.`,
+        }
+      }
+      if (!existing) {
+        s.imageModel = model
+        changed = true
+      }
+    }
+  }
+
+  if (typeof patch.maxPerRun === 'number' && Number.isFinite(patch.maxPerRun)) {
+    const next = Math.min(10, Math.max(1, Math.floor(patch.maxPerRun)))
+    if (s.imageMaxPerRun !== next) {
+      s.imageMaxPerRun = next
+      changed = true
+    }
+  }
+
+  if (changed) saveSettings(s)
+  return {}
+}
+
+/** Per-run image config for start-run; undefined means strip both tools. */
+export function getImageGenerationConfig():
+  | { model: string; maxPerRun: number; outputDir: string }
+  | undefined {
+  const s = loadSettings()
+  const model = s.imageModel?.trim()
+  if (!model) return undefined
+
+  const { providerId, modelId } = parseImageModelRoute(model)
+  const provider = s.providers.find((p) => p.id === providerId)
+  if (!provider || !modelId || !provider.models.includes(modelId)) {
+    console.warn(`[anybuff-image] ignoring invalid imageModel=${model}`)
+    return undefined
+  }
+  if (!isImageModelCandidate(provider, modelId)) {
+    // A stale chat model (e.g. an old `p/gpt-5.5` route) must not keep the
+    // image tools mounted: the UI and host now share this classifier.
+    console.warn(`[anybuff-image] ignoring non-image model=${model}`)
+    return undefined
+  }
+  return {
+    model,
+    maxPerRun: Math.min(10, Math.max(1, s.imageMaxPerRun ?? 4)),
+    outputDir: join(hostPaths().dataDir, 'images'),
+  }
 }
 
 export function saveCwd(cwd: string): void {
@@ -1569,7 +1692,9 @@ function buildProviderConfigObject(): Record<string, unknown> {
   const config: Record<string, unknown> = {
     defaultModel: s.activeModel,
     providers,
-    approvalMode: s.approvalMode
+    approvalMode: s.approvalMode,
+    ...(s.imageModel ? { imageModel: s.imageModel } : {}),
+    ...(s.imageMaxPerRun !== 4 ? { imageMaxPerRun: s.imageMaxPerRun } : {})
   }
   // ADR-31: only the non-default value is emitted (absent = online).
   if (s.modelCatalogOnline === false) {
@@ -1950,6 +2075,16 @@ export function deleteTask(taskId: string): void {
     } catch {
       // ignore
     }
+  }
+  // ADR-43: generated/edited/attached image assets are task-owned. Use the
+  // same task-id validator as the transcript paths; never touch sibling tasks.
+  try {
+    rmSync(join(hostPaths().dataDir, 'images', taskId), {
+      recursive: true,
+      force: true,
+    })
+  } catch {
+    // ignore
   }
 }
 

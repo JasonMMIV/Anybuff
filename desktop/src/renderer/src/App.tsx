@@ -39,7 +39,7 @@ import {
   playRunPausedSound,
   setNotificationSoundEnabled
 } from './utils/notification-sounds'
-import { AssistantBubble, ThoughtBlock, TodoCard, ToolCard, UserBubble, type TodoTodo, type ToolItem } from './components/ChatMessage'
+import { AssistantBubble, ImageMessage, ThoughtBlock, TodoCard, ToolCard, UserBubble, type TodoTodo, type ToolItem } from './components/ChatMessage'
 import { ProcessGroup, ThinkingDots } from './components/ProcessGroup'
 import { buildChatNodes, findProcessGroup, isGroupOpen } from './utils/chat-groups'
 import { buildChatMap, resolveWaypoint, stepWaypoint, userWaypoints, type ChatMapRow } from './utils/chat-nav'
@@ -2036,7 +2036,7 @@ export default function App() {
           const item = prev[idx]
           if (!item || item.kind !== 'tool') return prev
           const next = [...prev]
-          next[idx] = { kind: 'tool', tool: { ...item.tool, status: 'done', detail: event.message ?? event.status } }
+          next[idx] = { kind: 'tool', tool: { ...item.tool, status: 'done', detail: event.message ?? event.status, ...(event.image ? { image: event.image } : {}) } }
           return next
         })
         if (event.toolName === 'query_index') {
@@ -2571,7 +2571,13 @@ export default function App() {
     (atts: Attachment[]): Array<{ type: 'image'; image: string; mediaType: string }> => {
       const parts: Array<{ type: 'image'; image: string; mediaType: string }> = []
       for (const att of atts) {
-        if (!att.isImage || !att.previewUrl) continue
+        if (!att.isImage) continue
+        if (!att.previewUrl) {
+          // Silently dropping an attachment makes the model answer as if it had
+          // seen the image; at minimum leave a diagnosable trace.
+          console.warn('[anybuff-image] attached image has no preview; not sent to the model')
+          continue
+        }
         const commaIdx = att.previewUrl.indexOf(',')
         const meta = /^data:([^;]+);/.exec(att.previewUrl.slice(0, commaIdx >= 0 ? commaIdx : 0))
         const base64 = commaIdx >= 0 ? att.previewUrl.slice(commaIdx + 1) : ''
@@ -2579,6 +2585,8 @@ export default function App() {
           const semiIdx = att.previewUrl.indexOf(';')
           const fallbackType = semiIdx > 5 ? att.previewUrl.slice(5, semiIdx) : 'image/png'
           parts.push({ type: 'image', image: base64, mediaType: meta?.[1] ?? fallbackType })
+        } else {
+          console.warn('[anybuff-image] attached image preview is not a data URL; not sent to the model')
         }
       }
       return parts
@@ -6151,6 +6159,13 @@ export default function App() {
                             />
                           </div>
                         )
+                      }
+
+                      if (node.type === 'image') {
+                        // Derived from the tool result, not a timeline row: do not
+                        // register data-index/ref here — it would overwrite the
+                        // tool entry's scroll/search ref (same source index).
+                        return <ImageMessage key={node.key} image={node.image} />
                       }
 
                       const item = node.item

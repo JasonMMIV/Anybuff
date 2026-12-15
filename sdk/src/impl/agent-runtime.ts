@@ -14,6 +14,7 @@ import {
   localStartAgentRun,
 } from './local-database'
 import { promptAiSdk, promptAiSdkStream, promptAiSdkStructured } from './llm'
+import { createImageGeneration, type ImageGenerationOption } from './image-generation'
 import {
   resolveModelContextOutputTokens,
   resolveModelContextWindow,
@@ -55,14 +56,22 @@ const databaseAgentCache: DatabaseAgentCache = new BoundedAgentCache()
  * return a synthetic local user, the remote agent registry is unreachable by
  * design (bundled + local .agents only), and run bookkeeping is local-only.
  */
-export function getAgentRuntimeImpl(
+export async function getAgentRuntimeImpl(
   params: {
     logger?: Logger
     traceWriter?: TraceWriter
     apiKey: string
+    cwd: string
+    apiKeyOverrides?: Record<string, string>
     clientEnv?: ClientEnv
     /** Web search provider config (AnyBuff BYOK seam). */
     webSearch?: WebSearchOptions
+    /** Image generation config (AnyBuff BYOK seam). */
+    imageGeneration?: ImageGenerationOption
+    /** Chat model vision probe; fail-closed. */
+    canViewImages: boolean
+    /** False in Chat mode (no filesystem tools). */
+    allowProjectPaths: boolean
   } & Pick<
     AgentRuntimeScopedDeps,
     | 'handleStepsLogChunk'
@@ -73,13 +82,18 @@ export function getAgentRuntimeImpl(
     | 'sendAction'
     | 'sendSubagentChunk'
   >,
-): AgentRuntimeDeps & AgentRuntimeScopedDeps {
+): Promise<AgentRuntimeDeps & AgentRuntimeScopedDeps> {
   const {
     logger,
     traceWriter,
     apiKey,
+    cwd,
+    apiKeyOverrides,
     clientEnv: clientEnvInput,
     webSearch,
+    imageGeneration,
+    canViewImages,
+    allowProjectPaths,
     handleStepsLogChunk,
     requestToolCall,
     requestMcpToolData,
@@ -93,6 +107,14 @@ export function getAgentRuntimeImpl(
     // Local BYOK ships no telemetry.
     return
   }
+
+  const imageDeps = await createImageGeneration({
+    option: imageGeneration,
+    apiKeyOverrides,
+    canViewImages,
+    allowProjectPaths,
+    cwd,
+  })
 
   return {
     // Environment
@@ -128,6 +150,7 @@ export function getAgentRuntimeImpl(
     traceWriter,
     fetch: globalThis.fetch,
     ...(webSearch !== undefined ? { webSearch } : {}),
+    ...(imageDeps ? { imageGeneration: imageDeps } : {}),
 
     // Context window: provider-config aware (falls back to hardcoded budget)
     resolveContextWindow: (agentId, model) => resolveModelContextWindow({ agentId, model }),

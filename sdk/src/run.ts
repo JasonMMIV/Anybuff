@@ -1,3 +1,4 @@
+import { tmpdir } from 'os'
 import path from 'path'
 
 import { callMainPrompt } from '@codebuff/agent-runtime/main-prompt'
@@ -37,6 +38,17 @@ import { cloneDeep } from 'lodash'
 import { executeComposioToolViaServer } from './composio'
 import { getErrorStatusCode } from './error-utils'
 import { getAgentRuntimeImpl } from './impl/agent-runtime'
+import { loadProviderConfigSync } from './provider-config'
+import {
+  imageOutputDir,
+  materializeAttachments,
+  type ImageGenerationOption,
+} from './impl/image-generation'
+import {
+  sanitizeAgentOutputForPersistence,
+  sanitizeSessionStateForPersistence,
+} from './impl/image-media-sanitize'
+import { resolveModelVisionSupport } from './impl/model-provider'
 import { applyFollowupsPolicy } from './impl/followups-policy'
 import { setProviderApiKeyOverrides } from './impl/model-provider'
 import { withRunOverrides } from './impl/run-overrides'
@@ -182,6 +194,8 @@ export type CodebuffClientOptions = {
   /** Web search provider config for the web_search tool. Keys ride this
    *  run-options channel (ADR-12) and never enter process.env. */
   webSearch?: WebSearchOptions
+  /** Image generation config. Absent = generate_image/view_image disabled. */
+  imageGeneration?: ImageGenerationOption
 
   overrideTools?: OverrideToolHandlers
   customToolDefinitions?: CustomToolDefinition[]
@@ -336,7 +350,9 @@ export function buildCancelledSessionState(params: {
   const { sessionState, runtimeMadeProgress, promptMessage, message, logger } =
     params
 
-  const state = cloneSessionState(sessionState, logger)
+  const state = sanitizeSessionStateForPersistence(
+    cloneSessionState(sessionState, logger),
+  )
   const previousHistory = state.mainAgentState.messageHistory
   // A checkpoint can land after an assistant tool call is recorded but before
   // its result arrives. Drop that half-step at the persistence boundary so a
@@ -395,7 +411,9 @@ export async function run(options: RunExecutionOptions): Promise<RunState> {
   if (signal?.aborted) {
     const abortError = createAbortError(signal)
     return {
-      sessionState: options.previousRun?.sessionState,
+      sessionState: options.previousRun?.sessionState
+        ? sanitizeSessionStateForPersistence(options.previousRun.sessionState)
+        : undefined,
       traceSessionId:
         options.previousRun?.traceSessionId ?? crypto.randomUUID(),
       output: {
@@ -420,6 +438,7 @@ export async function run(options: RunExecutionOptions): Promise<RunState> {
 
 async function runOnce({
   apiKey,
+  apiKeyOverrides,
   fingerprintId,
 
   cwd,
@@ -441,6 +460,7 @@ async function runOnce({
 
   fileFilter,
   webSearch,
+  imageGeneration,
   overrideTools,
   customToolDefinitions,
 
@@ -451,6 +471,7 @@ async function runOnce({
 
   agent,
   prompt,
+  defaultModel,
   userId: requestedUserId,
   content,
   params,
@@ -491,6 +512,73 @@ async function runOnce({
   if (agentDefinitions && agentDefinitions.length > 0) {
     agentDefinitions = applyFollowupsPolicy(agentDefinitions) as typeof agentDefinitions
   }
+
+  // AnyBuff v0.7: chat attachments become task assets before the user message
+  // is built, and the model sees their stable ids. The hint is request-only:
+  // the task transcript/displayText keeps exactly what the user typed.
+  let effectivePrompt = prompt
+  let effectiveContent = content
+  // The host passes `imageGeneration` explicitly; a standalone SDK caller may
+  // only have `imageModel` in anybuff.json. Materialize attachments in both
+  // cases so the model still receives stable ids (the closure reads the same
+  // config and uses the same default output dir).
+  let imageSeam = imageGeneration
+  if (!imageSeam) {
+    try {
+      const config = loadProviderConfigSync().config
+      const configured = config.imageModel
+      if (typeof configured === 'string' && configured.trim()) {
+        // Standalone SDK callers have no host task id. Give each run its own
+        // directory so one conversation's manifest cannot leak into another's
+        // view_image listing.
+        imageSeam = {
+          model: configured.trim(),
+          maxPerRun: config.imageMaxPerRun,
+          outputDir: path.join(
+            tmpdir(),
+            'anybuff-images',
+            `standalone-${crypto.randomUUID()}`,
+          ),
+        }
+      }
+    } catch {
+      // Invalid/missing config = no image seam; the run still works.
+    }
+  }
+  if (imageSeam && content?.some((part) => part.type === 'image')) {
+    try {
+      const imageParts = content.filter(
+        (part): part is ImageContent => part.type === 'image',
+      )
+      const ids = await materializeAttachments({
+        outputDir: imageOutputDir(imageSeam),
+        content: imageParts,
+      })
+      const valid = ids.filter((id): id is string => Boolean(id))
+      if (valid.length > 0) {
+        const hint = `[Attached image IDs: ${valid.join(', ')}]`
+        effectivePrompt = `${prompt}\n\n${hint}`
+        // `buildUserMessageContent` ignores the prompt when `content` already
+        // has a non-empty text part (SDK callers can send text + images), so
+        // carry the hint as its own content part only in that case. For the
+        // desktop's image-only content, adding a text part would make the
+        // builder ignore the user's actual prompt — keep it in effectivePrompt.
+        const contentHasText = content.some(
+          (part) => part.type === 'text' && part.text.trim().length > 0,
+        )
+        if (contentHasText) {
+          effectiveContent = [
+            ...content,
+            { type: 'text' as const, text: hint },
+          ]
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `[anybuff-image] attachment materialization failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
   let sessionState: SessionState
   if (previousRun?.sessionState) {
     // applyOverridesToSessionState handles deep cloning and applying any provided overrides
@@ -524,6 +612,9 @@ async function runOnce({
       logger,
     })
   }
+  // A pre-ADR-43 run state may still carry view_image base64. Sanitize it
+  // before it becomes the live context for this run.
+  sessionState = sanitizeSessionStateForPersistence(sessionState)
   const traceSessionId = previousRun?.traceSessionId ?? crypto.randomUUID()
 
   for (const toolName of COMPOSIO_META_TOOL_NAMES) {
@@ -581,7 +672,7 @@ async function runOnce({
         prompt || content
           ? {
               role: 'user' as const,
-              content: buildUserMessageContent(prompt, params, content),
+              content: buildUserMessageContent(effectivePrompt, params, effectiveContent),
               tags: ['USER_PROMPT'] as string[],
             }
           : undefined,
@@ -648,11 +739,17 @@ async function runOnce({
     }
   }
 
-  const agentRuntimeImpl = getAgentRuntimeImpl({
+  const agentRuntimeImpl = await getAgentRuntimeImpl({
     logger,
     traceWriter,
     apiKey,
+    cwd: cwd ?? process.cwd(),
+    apiKeyOverrides,
     webSearch,
+    imageGeneration: imageSeam,
+    canViewImages:
+      resolveModelVisionSupport({ agentId, model: defaultModel }) === 'yes',
+    allowProjectPaths: agentId !== 'base-chat',
     handleStepsLogChunk: () => {
       // Does nothing for now
     },
@@ -871,9 +968,9 @@ async function runOnce({
     action: {
       type: 'prompt',
       promptId,
-      prompt,
+      prompt: effectivePrompt,
       promptParams: params,
-      content,
+      content: effectiveContent,
       fingerprintId: fingerprintId,
       costMode: costMode ?? 'normal',
       sessionState,
@@ -1338,7 +1435,7 @@ async function handlePromptResponse({
 
     const statusCode = extractStatusCodeFromMessage(action.message)
     resolve({
-      sessionState: initialSessionState,
+      sessionState: sanitizeSessionStateForPersistence(initialSessionState),
       traceSessionId,
       output: {
         type: 'error',
@@ -1358,7 +1455,7 @@ async function handlePromptResponse({
       ].join('\n')
       onError({ message })
       resolve({
-        sessionState: initialSessionState,
+        sessionState: sanitizeSessionStateForPersistence(initialSessionState),
         traceSessionId,
         output: {
           type: 'error',
@@ -1368,14 +1465,15 @@ async function handlePromptResponse({
       return
     }
     const { sessionState, output } = action
+    const finalOutput = output ?? {
+      type: 'error' as const,
+      message: 'No output from agent',
+    }
 
     const state: RunState = {
-      sessionState,
+      sessionState: sanitizeSessionStateForPersistence(sessionState),
       traceSessionId,
-      output: output ?? {
-        type: 'error',
-        message: 'No output from agent',
-      },
+      output: sanitizeAgentOutputForPersistence(finalOutput),
     }
     resolve(state)
   } else {
@@ -1384,7 +1482,7 @@ async function handlePromptResponse({
       message: 'Internal error: prompt response type not handled',
     })
     resolve({
-      sessionState: initialSessionState,
+      sessionState: sanitizeSessionStateForPersistence(initialSessionState),
       traceSessionId,
       output: {
         type: 'error',

@@ -87,6 +87,11 @@ export function extractSubagentContextParams(
     ...(params.webSearch !== undefined
       ? { webSearch: params.webSearch }
       : {}),
+    // ADR-43: root and subagents share the same image closure, so the
+    // per-run cap, manifest and vision gate stay identical across spawns.
+    ...(params.imageGeneration !== undefined
+      ? { imageGeneration: params.imageGeneration }
+      : {}),
 
     // AgentRuntimeScopedDeps - Client (WebSocket)
     handleStepsLogChunk: params.handleStepsLogChunk,

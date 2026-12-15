@@ -9,6 +9,8 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { join } from 'path'
 
 import { installHostEnv } from '../index'
 import { forkTask } from '../channels/handlers-projects'
@@ -147,6 +149,53 @@ describe('forkSession', () => {
     expect(project?.tasks.some((t) => t.id === res.taskId)).toBe(true)
     expect(taskPrompt(res.taskId)).toBe('Fork me please (fork)')
     expect(taskTitleOf(res.taskId)).toBe('Fork me please (fork)')
+  })
+
+  test('prunes image-manifest entries created after the fork point', () => {
+    const taskId = 'fork-source-image-prune'
+    seedConversation(taskId)
+    const sourceDir = join(env.dataDir, 'images', taskId)
+    mkdirSync(sourceDir, { recursive: true })
+    writeFileSync(
+      join(sourceDir, 'manifest.json'),
+      JSON.stringify({
+        version: 1,
+        images: {
+          img_keep: { source: 'generated' },
+          img_source: { source: 'edited', sourceImageIds: ['img_keep'] },
+          img_drop: { source: 'generated' },
+          img_attachment: { source: 'attachment' },
+        },
+      }),
+    )
+    const source = getSession(taskId)!
+    source.transcript[1] = {
+      ...source.transcript[1]!,
+      tool: {
+        toolName: 'generate_image',
+        status: 'done',
+        image: {
+          image_id: 'img_source',
+          path: join(sourceDir, 'img_source.png'),
+          mimeType: 'image/png',
+          width: 1024,
+          height: 1024,
+          editedFrom: ['img_keep'],
+        },
+      },
+    }
+
+    const res = forkSession(taskId, 1)
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    const manifest = JSON.parse(
+      readFileSync(join(env.dataDir, 'images', res.taskId, 'manifest.json'), 'utf8'),
+    ) as { images: Record<string, unknown> }
+    expect(Object.keys(manifest.images).sort()).toEqual([
+      'img_attachment',
+      'img_keep',
+      'img_source',
+    ])
   })
 
   test('keeps the turn’s trailing file-changes row but never the next turn', () => {

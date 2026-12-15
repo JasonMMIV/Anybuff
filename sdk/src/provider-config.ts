@@ -178,6 +178,28 @@ export const modelCapabilitiesSchema = z.object({
       file: z.boolean().optional(),
     })
     .optional(),
+  /** Image-generation declarations (ADR-43). Never written back to settings. */
+  image: z
+    .object({
+      /** OpenAI-style `WIDTHxHEIGHT`. */
+      sizes: z.array(z.string().regex(/^\d+x\d+$/)).optional(),
+      /** xAI/Gemini-style `16:9`. */
+      aspectRatios: z.array(z.string()).optional(),
+      /** xAI `resolution`. */
+      resolution: z.enum(['1k', '2k']).optional(),
+      /** Extra body fields for a gateway; core keys are stripped before merge. */
+      params: z
+        .record(
+          z.string(),
+          z.union([z.string(), z.number(), z.boolean()]),
+        )
+        .optional(),
+      /** Whether /images/edits is supported. */
+      supportsEdit: z.boolean().optional(),
+      /** Edit protocol override; absent = profile default. */
+      editMode: z.enum(['openai-multipart', 'xai-json']).optional(),
+    })
+    .optional(),
   context: z
     .object({
       windowTokens: positiveIntSchema.optional(),
@@ -660,6 +682,10 @@ export const providerConfigFileSchema = z
     provider: z.record(z.string().min(1), providerSchema).optional(),
     /** Model used for any agent without an explicit entry in `agents`. */
     defaultModel: routableModelValueSchema.optional(),
+    /** `${providerId}/${model}` used by generate_image / view_image. Absent = off. */
+    imageModel: routableModelValueSchema.optional(),
+    /** Per-run image cap (1–10, default 4). */
+    imageMaxPerRun: z.number().int().min(1).max(10).optional(),
     /** Optional reasoning effort for the default fallback model. */
     defaultReasoningEffort: reasoningEffortSchema.optional().catch(undefined),
     /** Model used when the request contains image inputs and the selected model is not known to support them. */
@@ -813,6 +839,12 @@ export const providerConfigFileSchema = z
         ...(config.providers ?? {}),
       },
       defaultModel,
+      ...(config.imageModel !== undefined && {
+        imageModel: routableModelValueToModel(config.imageModel),
+      }),
+      ...(config.imageMaxPerRun !== undefined && {
+        imageMaxPerRun: config.imageMaxPerRun,
+      }),
       defaultReasoningEffort,
       ...(visionModel !== undefined && { visionModel }),
       ...(visionReasoningEffort !== undefined && { visionReasoningEffort }),
@@ -894,6 +926,8 @@ type ProviderConfigLoadResult = LoadedProviderConfig
 const emptyProviderConfig = (): ProviderConfigFile => ({
   providers: {},
   defaultModel: undefined,
+  imageModel: undefined,
+  imageMaxPerRun: undefined,
   defaultReasoningEffort: undefined,
   visionModel: undefined,
   visionReasoningEffort: undefined,
@@ -1185,6 +1219,8 @@ function mergeProviderConfigs(
       ...override.providers,
     },
     defaultModel: override.defaultModel ?? base.defaultModel,
+    imageModel: override.imageModel ?? base.imageModel,
+    imageMaxPerRun: override.imageMaxPerRun ?? base.imageMaxPerRun,
     defaultReasoningEffort:
       override.defaultReasoningEffort ?? base.defaultReasoningEffort,
     visionModel: override.visionModel ?? base.visionModel,
@@ -1603,6 +1639,7 @@ function mergeModelCapabilities(
   for (const capability of capabilities) {
     if (!capability) continue
     merged.input = mergeDefined(merged.input, capability.input)
+    merged.image = mergeDefined(merged.image, capability.image)
     merged.context = mergeDefined(merged.context, capability.context)
     merged.reasoning = mergeDefined(merged.reasoning, capability.reasoning)
     merged.tools = mergeDefined(merged.tools, capability.tools)
@@ -1834,6 +1871,20 @@ export function resolveModelCapabilitiesWithSource(params: {
   const capabilities: ModelCapabilities = {
     ...declared,
     ...(declared.input ? { input: { ...declared.input } } : {}),
+    ...(declared.image
+      ? {
+          image: {
+            ...declared.image,
+            ...(declared.image.sizes ? { sizes: [...declared.image.sizes] } : {}),
+            ...(declared.image.aspectRatios
+              ? { aspectRatios: [...declared.image.aspectRatios] }
+              : {}),
+            ...(declared.image.params
+              ? { params: { ...declared.image.params } }
+              : {}),
+          },
+        }
+      : {}),
     ...(declared.context ? { context: { ...declared.context } } : {}),
     ...(declared.reasoning
       ? {

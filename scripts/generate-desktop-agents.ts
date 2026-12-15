@@ -112,6 +112,11 @@ const CHAT_TOOLS = [
   'spawn_agents',
 ]
 
+/** Patch #10: ADR-43 image surface. Mounted on the two roots a chat can drive
+ *  (base2 and base-chat); the host strips them when no imageModel is
+ *  configured, and Plan runs strip the custom-agent opt-in. */
+const IMAGE_TOOLS = ['generate_image', 'view_image']
+
 /** Chat root spawns only the agents it actually needs for Q&A + lookups. */
 const CHAT_SPAWNABLE_AGENTS = ['researcher-web', 'thinker', 'context-pruner']
 
@@ -390,7 +395,8 @@ function applyChatRootPatch(id: string, def: AgentDefinition): AgentDefinition {
     compactContext: true,
     systemPrompt: ANYBUFF_CHAT_SYSTEM_PROMPT,
     instructionsPrompt: ANYBUFF_CHAT_INSTRUCTIONS,
-    toolNames: [...CHAT_TOOLS],
+    toolNames: [...CHAT_TOOLS, ...IMAGE_TOOLS],
+    instructionsPrompt: `${ANYBUFF_CHAT_INSTRUCTIONS}\n\nYou can generate, edit and view images with \`generate_image\` / \`view_image\` when the user asks. The user must have chosen an image model in Settings → General first. You cannot copy files into a project in Chat mode; tell the user where the image was saved.`,
     spawnableAgents: [...CHAT_SPAWNABLE_AGENTS],
   }
   return patched
@@ -519,6 +525,14 @@ function applyDesktopPatch(id: string, def: AgentDefinition): AgentDefinition {
 
     // 2. Native web search on the primary coding agents.
     if (!toolNames.includes('web_search')) toolNames.push('web_search')
+
+    // 10. Image surface only on the Build root. base2-plan / fast / lite /
+    //     subagents never get it; the host strips it when imageModel is unset.
+    if (id === 'base2') {
+      for (const tool of IMAGE_TOOLS) {
+        if (!toolNames.includes(tool)) toolNames.push(tool)
+      }
+    }
 
     // 3. Prompt discipline sections.
     let systemPrompt =

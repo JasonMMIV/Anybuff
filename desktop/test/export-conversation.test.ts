@@ -45,6 +45,35 @@ describe('serializeConversationToMarkdown', () => {
     expect(text).not.toContain('{"type":"json","value"')
   })
 
+  test('exports image ids, paths and edit lineage without pixels', () => {
+    const messages = [
+      toolMsg({
+        toolName: 'generate_image',
+        status: 'done',
+        toolInput: { prompt: 'a cabin', aspect_ratio: '16:9' },
+        detail: '[{"type":"json","value":{"image_id":"img_abc","width":1024,"height":576}}]',
+        image: {
+          image_id: 'img_abc',
+          path: '/data/images/task/img_abc.png',
+          mimeType: 'image/png',
+          width: 1024,
+          height: 576,
+          model: 'openai/gpt-image-2.6',
+          editedFrom: ['img_source'],
+          sourcePath: 'assets/logo.png',
+        },
+      }),
+    ]
+
+    const { text } = serializeConversationToMarkdown(messages)
+    expect(text).toContain('**Image metadata**')
+    expect(text).toContain('"image_id": "img_abc"')
+    expect(text).toContain('"editedFrom"')
+    expect(text).toContain('"sourcePath": "assets/logo.png"')
+    expect(text).toContain('openai/gpt-image-2.6')
+    expect(text).not.toContain('base64')
+  })
+
   test('keeps tool output byte-for-byte (no newline normalization inside fences)', () => {
     // Consecutive blank lines are content — the exporter must not collapse them.
     const detail = 'line one\n\n\n\nline five\n'

@@ -9,6 +9,7 @@ export type ToolName =
   | 'code_search'
   | 'end_turn'
   | 'find_files'
+  | 'generate_image'
   | 'glob'
   | 'gravity_index'
   | 'list_directory'
@@ -30,6 +31,7 @@ export type ToolName =
   | 'suggest_followups'
   | 'task_completed'
   | 'think_deeply'
+  | 'view_image'
   | 'web_search'
   | 'write_file'
   | 'write_todos'
@@ -45,6 +47,7 @@ export interface ToolParamsMap {
   code_search: CodeSearchParams
   end_turn: EndTurnParams
   find_files: FindFilesParams
+  generate_image: GenerateImageParams
   glob: GlobParams
   gravity_index: GravityIndexParams
   list_directory: ListDirectoryParams
@@ -66,6 +69,7 @@ export interface ToolParamsMap {
   suggest_followups: SuggestFollowupsParams
   task_completed: TaskCompletedParams
   think_deeply: ThinkDeeplyParams
+  view_image: ViewImageParams
   web_search: WebSearchParams
   write_file: WriteFileParams
   write_todos: WriteTodosParams
@@ -404,6 +408,32 @@ export interface TaskCompletedParams {}
 export interface ThinkDeeplyParams {
   /** Detailed step-by-step analysis. Initially keep each step concise (max ~5-7 words per step). */
   thought: string
+}
+
+/**
+ * Generate one image, or edit an existing image by image_ids / image_path.
+ */
+export interface GenerateImageParams {
+  /** Subject, setting, style, colors and light. When editing, say what to change and what must stay the same. */
+  prompt: string
+  /** Output aspect ratio. Defaults to 1:1 for generation, first source image for edits. */
+  aspect_ratio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '9:21'
+  /** Images already in this conversation (generated or attached). Max 4. */
+  image_ids?: string[]
+  /** Existing image inside the project, e.g. "assets/logo.png". */
+  image_path?: string
+  /** Not supported; passing a URL is rejected. */
+  image_url?: string
+}
+
+/**
+ * View an image in the conversation or project, or list conversation images.
+ */
+export interface ViewImageParams {
+  image_id?: string
+  image_path?: string
+  /** Listing page offset (0-based). */
+  offset?: number
 }
 
 /**

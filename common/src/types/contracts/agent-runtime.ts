@@ -54,6 +54,79 @@ export type WebSearchOptions = {
   keys?: Partial<Record<WebSearchProviderId, string>>
 }
 
+/** One image produced by the image generation seam. */
+export type GeneratedImage = {
+  imageId: string
+  path: string
+  mimeType: string
+  width: number
+  height: number
+  model: string
+  /** Set when the edit source was an image_path (project-relative display value). */
+  sourcePath?: string
+  /** Set when the edit source was one or more image_ids. */
+  editedFrom?: string[]
+}
+
+/**
+ * Host/SDK image generation seam. The SDK owns provider resolution, HTTP,
+ * byte validation and asset storage; agent-runtime only speaks tool semantics.
+ */
+export type ImageGenerationDeps = {
+  /** `${providerId}/${model}` — display and diagnostics. */
+  model: string
+  maxPerRun: number
+  /** max(8, maxPerRun + 4); counts failed attempts too. */
+  maxAttempts: number
+  /** True only when the chat model accepts image input; listing works either way. */
+  canViewImages: boolean
+  /** False in Chat mode: image_path is not available there. */
+  allowProjectPaths: boolean
+  createImage: (input: {
+    prompt: string
+    aspectRatio: string
+    signal: AbortSignal
+  }) => Promise<GeneratedImage>
+  editImage: (input: {
+    prompt: string
+    aspectRatio?: string
+    /** Mutually exclusive with sourcePath. */
+    sourceImageIds?: string[]
+    /** Mutually exclusive with sourceImageIds. */
+    sourcePath?: string
+    signal: AbortSignal
+  }) => Promise<GeneratedImage>
+  viewImage: (input: {
+    /** Mutually exclusive with imagePath. */
+    imageId?: string
+    /** Mutually exclusive with imageId. */
+    imagePath?: string
+    signal: AbortSignal
+  }) => Promise<{
+    path: string
+    data: string
+    mimeType: string
+    width: number
+    height: number
+  }>
+  listImages: (input: {
+    offset?: number
+    signal: AbortSignal
+  }) => Promise<{
+    images: Array<{
+      imageId: string
+      mimeType: string
+      width: number
+      height: number
+      source: 'generated' | 'edited' | 'attachment'
+      createdAt: number
+      sourcePath?: string
+    }>
+    total: number
+    nextOffset?: number
+  }>
+}
+
 /** Shared dependencies */
 export type AgentRuntimeDeps = {
   // Environment
@@ -89,6 +162,8 @@ export type AgentRuntimeDeps = {
   /** Web search provider config for the web_search tool. Optional —
    *  absent means the Firecrawl default (keyless). */
   webSearch?: WebSearchOptions
+  /** Image generation seam; absent means generate_image/view_image are off. */
+  imageGeneration?: ImageGenerationDeps
 
   /**
    * Resolve the actual context window for a given agent/model from the

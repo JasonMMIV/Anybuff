@@ -304,6 +304,7 @@ async function runGenerationWithFailover<T>(params: {
     let retries = 0
     let attemptMessages: Message[] | undefined
     let didTrimRetry = false
+    let didMediaRetry = false
     while (true) {
       try {
         return await run({
@@ -337,6 +338,32 @@ async function runGenerationWithFailover<T>(params: {
             continue
           }
           // no-window / irreducible: fall through to failover classification.
+        }
+        // ADR-43: a plain 400 with images in the request is usually the chat
+        // model rejecting media. Strip images once and retry the same model
+        // before treating the 400 as terminal. Never retry after partial
+        // output (the generate path has none).
+        if (
+          (statusCode === 400 || statusCode === 413 || statusCode === 422) &&
+          !didMediaRetry
+        ) {
+          const strippedMessages = stripImageInputs(
+            attemptMessages ?? params.messages ?? [],
+          )
+          if (strippedMessages) {
+            didMediaRetry = true
+            attemptMessages = strippedMessages
+            commitMediaStrip(params.messages, strippedMessages, didTrimRetry)
+            params.logger.warn(
+              {
+                model: modelsToTry[m],
+                code: 'media-rejected',
+                error: error instanceof Error ? error.message : String(error),
+              },
+              '[anybuff-image] provider rejected image input; retrying without media once',
+            )
+            continue
+          }
         }
         const failoverEligible = isFailoverEligibleError(error)
         const retryEligible =
@@ -383,6 +410,113 @@ async function runGenerationWithFailover<T>(params: {
     }
   }
   throw new Error('AnyBuff model failover loop exited unexpectedly')
+}
+
+export const MEDIA_STRIPPED_TEXT =
+  '[Image omitted: the provider rejected image input.]'
+
+/**
+ * ADR-43: a chat provider can reject an image that `view_image` returned (a
+ * format/size limit, or a model that is not actually vision-capable). Strip
+ * image parts from the request exactly once and retry the same model so a
+ * single rejected attachment cannot wedge the conversation forever.
+ */
+function commitStrippedMessages(
+  target: Message[] | undefined,
+  stripped: Message[],
+): void {
+  if (!target) return
+  // `params.messages` is the runtime's append-only history array. Mutating it
+  // in place means later agent steps do not replay the same rejected media
+  // and pay the failing request again. If a caller passed a copy this is a
+  // harmless no-op on its own request (which uses `attemptMessages`).
+  try {
+    target.splice(0, target.length, ...stripped)
+  } catch {
+    // Read-only history copy: the request still uses attemptMessages.
+  }
+}
+
+/**
+ * Commit a media strip to the runtime history.
+ *
+ * When a context-overflow trim already rewrote `attemptMessages`, committing
+ * that copy would make a per-request trim permanent. Commit the ORIGINAL
+ * history minus images instead, so the next agent step does not replay the
+ * same rejected media and pay for the failing request again.
+ */
+export function commitMediaStrip(
+  target: Message[] | undefined,
+  strippedAttempt: Message[],
+  alreadyTrimmed: boolean,
+): void {
+  if (!target) return
+  if (alreadyTrimmed) {
+    const strippedOriginal = stripImageInputs(target)
+    if (strippedOriginal) commitStrippedMessages(target, strippedOriginal)
+    return
+  }
+  commitStrippedMessages(target, strippedAttempt)
+}
+
+export function stripImageInputs(messages: Message[]): Message[] | undefined {
+  let changed = false
+  const stripped = messages.map((message) => {
+    if (message.role === 'user' && Array.isArray(message.content)) {
+      const content = message.content.filter((part) => part.type !== 'image')
+      if (content.length !== message.content.length) {
+        changed = true
+        // Always leave a marker, even when the message still has text. Silently
+        // dropping the picture makes the model answer as if it had seen it.
+        return {
+          ...message,
+          content: [
+            ...content,
+            {
+              type: 'text' as const,
+              text: MEDIA_STRIPPED_TEXT,
+            },
+          ],
+        }
+      }
+    }
+    if (message.role === 'tool' && Array.isArray(message.content)) {
+      const content = message.content.filter((part) => part.type !== 'media')
+      if (content.length !== message.content.length) {
+        changed = true
+        // A rejected `view_image` must not leave its `viewed: true` metadata
+        // behind — the model would claim it saw pixels it never received.
+        if (message.toolName === 'view_image') {
+          return {
+            ...message,
+            content: [
+              {
+                type: 'json' as const,
+                value: {
+                  errorMessage:
+                    'The provider rejected the image. Do not claim you saw it; describe the edit from the user\'s words instead.',
+                },
+              },
+            ],
+          }
+        }
+        return {
+          ...message,
+          content:
+            content.length > 0
+              ? content
+              : [
+                  {
+                    type: 'json' as const,
+                    value: { errorMessage: MEDIA_STRIPPED_TEXT },
+                  },
+                ],
+        }
+      }
+    }
+    return message
+  })
+  return changed ? stripped : undefined
 }
 
 function emitCacheDebugProviderRequest(params: {
@@ -489,6 +623,7 @@ export async function* promptAiSdkStream(
     // (possibly trimmed) request for the current model; reset per model.
     let attemptMessages: Message[] | undefined
     let didTrimRetry = false
+    let didMediaRetry = false
     while (true) {
       const flags: StreamAttemptFlags = {
         yieldedContent: false,
@@ -527,6 +662,30 @@ export async function* promptAiSdkStream(
             continue
           }
           // no-window / irreducible: fall through to failover classification.
+        }
+        // ADR-43: strip rejected image input once, same model. The guard above
+        // guarantees nothing was streamed yet, so this cannot duplicate output.
+        if (
+          (statusCode === 400 || statusCode === 413 || statusCode === 422) &&
+          !didMediaRetry
+        ) {
+          const strippedMessages = stripImageInputs(
+            attemptMessages ?? params.messages ?? [],
+          )
+          if (strippedMessages) {
+            didMediaRetry = true
+            attemptMessages = strippedMessages
+            commitMediaStrip(params.messages, strippedMessages, didTrimRetry)
+            logger.warn(
+              {
+                model: modelsToTry[m],
+                code: 'media-rejected',
+                error: error instanceof Error ? error.message : String(error),
+              },
+              '[anybuff-image] provider rejected image input; retrying without media once',
+            )
+            continue
+          }
         }
         const failoverEligible = isFailoverEligibleError(error)
         const retryEligible =
