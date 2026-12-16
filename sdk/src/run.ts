@@ -231,6 +231,12 @@ export type RunOptions = {
   /** Content array for multimodal messages (text + images) */
   content?: MessageContent[]
   params?: Record<string, any>
+  /** ADR-45: the restored `previousRun` already contains this run's user
+   *  message (host resume of a failed/interrupted turn). The runtime appends
+   *  no user message for this run — `params` still flow to handleSteps but
+   *  are not materialized as a params-only USER_PROMPT per attempt. Never
+   *  set on subagent spawns. */
+  suppressRootUserPrompt?: boolean
   previousRun?: RunState
   extraToolResults?: ToolMessage[]
   signal?: AbortSignal
@@ -485,6 +491,7 @@ async function runOnce({
   onUsage,
   onUsageIncomplete,
   onCompaction,
+  suppressRootUserPrompt,
 }: RunExecutionOptions): Promise<RunState> {
   const fsSourceValue = typeof fsSource === 'function' ? fsSource() : fsSource
   const fs = await fsSourceValue
@@ -978,6 +985,9 @@ async function runOnce({
       agentId,
     },
     drainSteeringMessages,
+    // ADR-45: spread form bypasses excess-property checks — the flag rides
+    // the params bag through mainPrompt → loopAgentSteps → runAgentStep.
+    ...(suppressRootUserPrompt ? { suppressRootUserPrompt: true } : {}),
     repoUrl: undefined,
     repoId: undefined,
     clientSessionId: promptId,

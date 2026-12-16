@@ -142,7 +142,7 @@ block so they read as metadata, and both copies of `buildKnowledgeBlock`
 in lockstep by the parity test) strip exactly that anchored block before picking
 the Goal. Full write-up: maintenance guide ADR-24.
 
-- Upstream `git merge` touching `util/messages.ts` or either `buildKnowledgeBlock`
+- Upstream sync (snapshot overlay — the repos share no git history) touching `util/messages.ts` or either `buildKnowledgeBlock`
   must re-apply these patches by hand (ADR-22/24 merge discipline); if upstream
   moves params out of the user message, drop the tag + strip.
 - Re-run `bun scripts/generate-desktop-agents.ts` after touching
@@ -155,4 +155,18 @@ no longer asks the model to append `Generated with Codebuff` /
 `Co-Authored-By: Codebuff` to commits, and the tool example no longer shows that
 footer. AnyBuff commits belong to the user, not the upstream brand.
 `common/src/tools/params/tool/__tests__/run-terminal-command-commit-guide.test.ts`
-locks this; upstream merges touching the file must re-apply the removal.
+locks this; upstream syncs touching the file must re-apply the removal.
+
+## Registered divergence: resume-time user-prompt suppression (ADR-45)
+
+`packages/agent-runtime/src/run-agent-step.ts` — `hasUserMessage` honors a new
+`suppressRootUserPrompt` run option (threaded through `sdk/src/run.ts`):
+a host resume whose restored history already carries the turn's USER_PROMPT
+appends nothing, instead of duplicating the prompt (plus a params-only ghost
+message) on every auto-retry. The flag must never reach subagent spawns —
+params-only runs (basher, context-pruner) receive their input through that
+params-only user message, and `agents/context-pruner.ts` handleSteps deletes
+the last USER_PROMPT when params are present, so a suppressed pruner run
+would delete the parent's real prompt. Upstream syncs touching
+`hasUserMessage` / the `loopAgentSteps` signature must re-apply the flag;
+see the maintainer guide §4 ADR-45 for the full contract.

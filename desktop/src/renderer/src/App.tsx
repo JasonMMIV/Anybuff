@@ -92,6 +92,7 @@ import {
   removeTaskId,
   setTaskValue,
 } from './utils/run-state'
+import { watchReconnectResync } from './host/reconnect-resync'
 import { clampComposerSelection, composerDraftKey, createComposerDraft, EMPTY_COMPOSER_DRAFT, isComposerTextEmpty, type ComposerDraft } from './utils/composer-draft'
 import {
   findDraftTab,
@@ -4703,6 +4704,28 @@ export default function App() {
     },
     [discardTabDraft, isActiveTabPristine, isAndroidShell, onOpenTask]
   )
+
+  // Socket-only reconnect resync: during the outage the WS host unsubscribed
+  // from the event bus (no clients) and the shim resolved each in-flight
+  // runPrompt as a transport error, while the host run kept going and kept
+  // persisting. On reconnect: adopt the authoritative running set and reload
+  // the visible conversation so the outage's output stops being invisible.
+  // (Engine-death recovery reloads this page with a fresh URL; this covers
+  // the socket-only path, where no reload happens.)
+  useEffect(() => {
+    if (isPreview) return
+    const off = watchReconnectResync({
+      isPreview,
+      getCurrentTaskId: () => currentTaskRef.current,
+      getProjects: () => projectsRef.current,
+      getCwd: () => cwdRef.current,
+      basenameOf,
+      onOpenTask,
+      setRunningTaskIds,
+      setRunStartedAtByTask,
+    })
+    return () => off()
+  }, [isPreview, onOpenTask])
 
   /**
    * Branch the visible conversation at a message (footer Fork button): the host

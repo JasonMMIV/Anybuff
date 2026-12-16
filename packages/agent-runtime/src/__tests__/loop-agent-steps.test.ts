@@ -198,6 +198,48 @@ describe('loopAgentSteps - runAgentStep vs runProgrammaticStep behavior', () => 
     expect(stepCount).toBe(1)
   })
 
+  it('ADR-45: suppressRootUserPrompt appends no user message on an empty-prompt resume', async () => {
+    mockTemplate.handleSteps = undefined
+    const state = { ...mockAgentState, messageHistory: [userMessage('The original turn prompt')] }
+    const result = await loopAgentSteps({
+      ...loopAgentStepsBaseParams,
+      agentState: state,
+      prompt: '',
+      spawnParams: { maxContextLength: 123000 },
+      suppressRootUserPrompt: true,
+    })
+    const serialized = JSON.stringify(result.agentState.messageHistory)
+    expect(serialized).toContain('The original turn prompt')
+    expect(serialized).not.toContain('Structured run parameters')
+  })
+
+  it('ADR-45: params-only spawns still append their params block without the flag', async () => {
+    mockTemplate.handleSteps = undefined
+    const state = { ...mockAgentState, messageHistory: [] }
+    const result = await loopAgentSteps({
+      ...loopAgentStepsBaseParams,
+      agentState: state,
+      prompt: undefined,
+      spawnParams: { maxContextLength: 123000 },
+    })
+    const serialized = JSON.stringify(result.agentState.messageHistory)
+    expect(serialized).toContain('Structured run parameters')
+    expect(serialized).toContain('123000')
+  })
+
+  it('ADR-45: a STEP-yielding turn still terminates with a seeded history (splice regression guard)', async () => {
+    let stepCount = 0
+    mockTemplate.handleSteps = function* () {
+      stepCount++
+      yield 'STEP'
+    } as () => StepGenerator
+    await loopAgentSteps({
+      ...loopAgentStepsBaseParams,
+      agentState: { ...mockAgentState, messageHistory: [userMessage('Splice check')] },
+    })
+    expect(stepCount).toBe(1)
+  })
+
   it('should demonstrate correct behavior when programmatic agent completes without STEP', async () => {
     // This test shows that when a programmatic agent doesn't yield STEP,
     // it should complete without calling the LLM at all (since it ends with end_turn)

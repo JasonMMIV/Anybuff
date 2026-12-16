@@ -300,6 +300,7 @@ export const runAgentStep = async (
     spawnParams: Record<string, any> | undefined
     system: string
     n?: number
+    suppressRootUserPrompt?: boolean /** ADR-45 — see hasUserMessage; never on subagent spawns. */
 
     trackEvent: TrackEventFn
     promptAiSdk: PromptAiSdkFn
@@ -872,6 +873,7 @@ export async function loopAgentSteps(
     parentSystemPrompt?: string
     parentTools?: ToolSet
     prompt: string | undefined
+    suppressRootUserPrompt?: boolean /** ADR-45: see runAgentStep. */
     signal: AbortSignal
     /** Optional steering hook. Drained at each step boundary (after a step's LLM
      * call + tools complete, before the next one). Any returned texts are appended
@@ -1119,9 +1121,15 @@ export async function loopAgentSteps(
         logger,
       })
 
+  // ADR-45: suppressRootUserPrompt (host resume) appends nothing — the
+  // restored history already carries this turn's user message. Params-only
+  // spawns (basher, the context-pruner) keep their params block; see the
+  // type docs on suppressRootUserPrompt.
   const hasUserMessage = Boolean(
     prompt ||
-    (spawnParams && Object.keys(spawnParams).length > 0) ||
+    (!params.suppressRootUserPrompt &&
+      spawnParams &&
+      Object.keys(spawnParams).length > 0) ||
     (content && content.length > 0),
   )
 

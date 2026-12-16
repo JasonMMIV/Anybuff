@@ -28,6 +28,7 @@ import {
   markRunning,
   retractSteeringEcho
 } from '../sessions/session-store'
+import { runStateHasUserPrompt } from '../sessions/session-store'
 import {
   activateSteering,
   deactivateSteering,
@@ -1230,12 +1231,22 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
       // Resume (memory → disk runstate → checkpoint splice), so a mid-turn
       // crash during any attempt still recovers.
       let previousRun: unknown | undefined
-      let resumeFromCheckpoint = false
+
       let resumeReason: string | undefined
+      let promptAlreadyRecorded = false
       if (attempt > 1 || opts.resume === true) {
         const resumable = buildResumableState(taskId)
         previousRun = resumable?.previousRun ?? undefined
-        resumeFromCheckpoint = resumable?.source === 'checkpoint'
+
+        // ADR-45: skip re-appending the turn's user message when the restored
+        // history already records it — otherwise every auto-retry (and every
+        // manual Resume of a failed turn) appends the same USER_PROMPT again,
+        // and the duplicates push the model into "this is the Nth identical
+        // message" reasoning loops that end in more timeouts. Only consulted
+        // on retry/resume states, where the state provably belongs to this
+        // turn — a fresh turn may legitimately repeat an older prompt.
+        promptAlreadyRecorded =
+          previousRun !== undefined && runStateHasUserPrompt(previousRun, prompt)
         // Overflow detection mirrors getSessionSnapshot: classify the previous
         // run's error output text with the SAME shared matcher classifyFailure
         // uses (P0 A4).
@@ -1403,10 +1414,15 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
       runCtx.client = client
       const runState = await client.run({
         agent: agentId,
-        // Upstream resume semantics: when the restored history already ends
-        // with this turn's user prompt, pass an empty prompt so the runtime
+        // Upstream resume semantics: when the restored history already contains
+        // this turn's user prompt, pass an empty prompt so the runtime
         // does not append a duplicate USER_PROMPT message.
-        prompt: resumeFromCheckpoint ? '' : prompt,
+        prompt: promptAlreadyRecorded ? '' : prompt,
+        // ADR-45: with an empty prompt the runtime would still append a
+        // params-only user message (the <system>Structured run parameters…
+        // </system> block). This flag suppresses the append entirely — the
+        // restored history already carries the turn's opening message.
+        ...(promptAlreadyRecorded ? { suppressRootUserPrompt: true } : {}),
         // ADR-30 mid-turn steering: the agent loop calls this at each step
         // boundary; texts pushed by sendNow since the last boundary are
         // injected into the running turn as user prompts. The transcript echo
@@ -1419,7 +1435,7 @@ export async function startRun(opts: StartRunOptions): Promise<RunResult> {
         },
         // #4 圖片附件: base64 image parts ride the SDK's multimodal content
         // channel (never the prompt string) so vision-capable models see them.
-        ...(imageContent.length > 0 ? { content: imageContent } : {}),
+        ...(imageContent.length > 0 && !promptAlreadyRecorded ? { content: imageContent } : {}),
         // ADR-41: the fenced conversation-reference tool (mounted only when the
         // sticky allowlist resolved to at least one existing conversation).
         ...(readConversationTool ? { customToolDefinitions: [readConversationTool] } : {}),
@@ -1613,6 +1629,17 @@ function classifyInterrupted(runState: RunState): {
     return { reason: classifyFailure(errorMessage), errorMessage, autoRetryable: false }
   }
 
+  // ADR-45: the inner stream-recovery ladder already gave up (mirrors
+  // REPEATED_STREAM_INTERRUPTIONS_MESSAGE / REPEATED_OUTPUT_LIMIT_MESSAGE in
+  // @codebuff/agent-runtime — host-core does not depend on that package, so
+  // the giveaway substrings live in STREAM_RECOVERY_GIVE_UP_MARKERS;
+  // give-up-parity.test.ts locks the wording against the agent-runtime
+  // source). Re-running the turn would reset the ladder's streak with a
+  // fresh USER_PROMPT and multiply the outage instead of recovering from it.
+  if (STREAM_RECOVERY_GIVE_UP_MARKERS.some((marker) => errorMessage.includes(marker))) {
+    return { reason: classifyFailure(errorMessage), errorMessage, autoRetryable: false }
+  }
+
   // Structured status codes beat message-text matching: providers localize or
   // reword errors, but 429/408/5xx are unambiguous transient signals.
   let reason = classifyFailure(errorMessage)
@@ -1625,6 +1652,16 @@ function classifyInterrupted(runState: RunState): {
 
   return { reason, errorMessage }
 }
+
+/** ADR-45: mirrors of @codebuff/agent-runtime's stream-recovery give-up
+ *  messages (REPEATED_STREAM_INTERRUPTIONS_MESSAGE /
+ *  REPEATED_OUTPUT_LIMIT_MESSAGE, tools/stream-parser.ts). host-core does
+ *  not depend on agent-runtime; __tests__/give-up-parity.test.ts locks the
+ *  wording against the source. */
+export const STREAM_RECOVERY_GIVE_UP_MARKERS = [
+  'The connection kept dropping mid-response',
+  'The model kept ending after reasoning',
+] as const
 
 /** Short human headline per retryable failure reason (renderer mirrors this). */
 function autoRetryHeadline(reason: string | undefined): string {

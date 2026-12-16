@@ -6,6 +6,7 @@ import {
   removeTaskId,
   setTaskValue,
   taskValue,
+  reconcileRunStarts,
 } from '../src/renderer/src/utils/run-state'
 
 describe('per-task run state helpers', () => {
@@ -33,6 +34,12 @@ describe('per-task run state helpers', () => {
     expect(setTaskValue(one, 'b', 'error')).toEqual({ a: 'done', b: 'error' })
     expect(dropTaskValue(one, 'missing')).toBe(one)
     expect(dropTaskValue(one, 'a')).toEqual({})
+  })
+
+  test('reconcileRunStarts adopts the host list and keeps known start times', () => {
+    const prev = { a: 1000, b: 2000 }
+    const next = reconcileRunStarts(prev, ['a', 'c'], 5000)
+    expect(next).toEqual({ a: 1000, c: 5000 })
   })
 
   test('taskValue only reads an exact task id', () => {

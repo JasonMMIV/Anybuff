@@ -67,3 +67,23 @@ export function isStaleTerminalRun(
 ): boolean {
   return Boolean(eventRunId && knownRunId && knownRunId !== eventRunId)
 }
+
+/**
+ * Reconcile the renderer's per-task state with the host's authoritative list
+ * after a WS reconnect: adopt the host's running set wholesale — during the
+ * outage the host kept running (and finishing) runs the renderer never saw,
+ * and the shim resolved every in-flight runPrompt as a transport error.
+ * Elapsed timers keep their original start for tasks that were already
+ * running locally; tasks newly discovered by the host clock start now.
+ */
+export function reconcileRunStarts(
+  prev: Record<string, number>,
+  hostRunningIds: readonly string[],
+  now: number
+): Record<string, number> {
+  const next: Record<string, number> = {}
+  for (const id of hostRunningIds) {
+    next[id] = Object.hasOwn(prev, id) ? prev[id] : now
+  }
+  return next
+}

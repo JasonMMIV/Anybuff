@@ -591,22 +591,64 @@ function errorOutputMessage(runState: unknown): string | undefined {
  */
 export function buildResumableState(taskId: string): { previousRun: unknown; source: 'memory' | 'runstate' | 'checkpoint'; errorMessage?: string } | null {
   const memory = sessions.get(taskId)?.runState
-  if (memory) return { previousRun: memory, source: 'memory', errorMessage: errorOutputMessage(memory) }
+  const disk = memory ?? loadTaskRunState(taskId)
 
-  const disk = loadTaskRunState(taskId)
-  if (!disk) return null
+  // ADR-45: crash recovery FIRST — a checkpoint newer than the persisted run
+  // state beats it, even when a stale in-memory copy exists. Comparison is
+  // disk-mtime based; a same-process memory state fresher than a leftover
+  // checkpoint can only lose if the runstate disk write itself failed.
 
   const { runStateMtime, checkpointMtime } = getRecoveryFileInfo(taskId)
   if (checkpointMtime !== null && checkpointMtime > (runStateMtime ?? 0)) {
     // Upstream onStateSnapshot yields a COMPLETE RunState (prompt + completed
     // steps + interruption note) designed to be fed back as previousRun —
-    // no splicing needed; prefer it wholesale when fresher than disk state.
+    // no splicing needed; prefer it wholesale when fresher than the state.
     const snapshot = loadTaskCheckpoint(taskId)
     if (snapshot && (snapshot as RunStateLike)?.sessionState) {
       return { previousRun: snapshot, source: 'checkpoint', errorMessage: errorOutputMessage(snapshot) }
     }
   }
-  return { previousRun: disk, source: 'runstate', errorMessage: errorOutputMessage(disk) }
+  if (!disk) return null
+  return { previousRun: disk, source: memory ? 'memory' : 'runstate', errorMessage: errorOutputMessage(disk) }
+}
+
+/**
+ * ADR-45: does the resumable state already contain this turn's user prompt?
+ * Auto-retries and manual resumes restore a state whose messageHistory already
+ * records the USER_PROMPT appended by the failed attempt; re-sending the
+ * prompt would append a duplicate. PREFIX-matches the prompt's normalized
+ * text against USER_PROMPT-tagged user messages — the stored text begins
+ * with the prompt and may carry the ADR-24 <system>Structured run
+ * parameters…</system> suffix. Prefix anchoring keeps short prompts ("ok")
+ * from false-matching unrelated history ("look at this"). A mismatch fails
+ * open to the pre-ADR-45 duplicate-append behavior — never to a lost prompt.
+ */
+export function runStateHasUserPrompt(previousRun: unknown, prompt: string): boolean {
+  const needle = prompt.replace(/\s+/g, ' ').trim().slice(0, 120)
+  if (!needle) return false
+  const history = (
+    previousRun as {
+      sessionState?: { mainAgentState?: { messageHistory?: unknown } }
+    } | null | undefined
+  )?.sessionState?.mainAgentState?.messageHistory
+  if (!Array.isArray(history)) return false
+  return history.some((message) => {
+    const m = message as { role?: unknown; tags?: unknown; content?: unknown }
+    if (m.role !== 'user') return false
+    if (!Array.isArray(m.tags) || !(m.tags as unknown[]).includes('USER_PROMPT')) return false
+    const text = Array.isArray(m.content)
+      ? m.content
+          .map((part) =>
+            part && typeof part === 'object' && 'text' in part
+              ? String((part as { text?: unknown }).text ?? '')
+              : '',
+          )
+          .join('')
+      : typeof m.content === 'string'
+        ? m.content
+        : ''
+    return text.replace(/\s+/g, ' ').trimStart().startsWith(needle)
+  })
 }
 
 /** Classify a failure message into a short reason key (mirrors the renderer). */
@@ -1079,7 +1121,7 @@ export function getSessionSnapshot(taskId: string): TaskViewSnapshot {
 
   const transcript = loadTaskTranscript(taskId)
   const runState = loadTaskRunState(taskId)
-  if (transcript === null && runState === null) {
+  if (transcript === null && runState === null && loadTaskCheckpoint(taskId) === null) {
     return { exists: false, transcript: [], status: 'idle', canResume: false }
   }
 
@@ -1090,8 +1132,8 @@ export function getSessionSnapshot(taskId: string): TaskViewSnapshot {
   // died mid-turn — offer resume even though the last completed turn succeeded.
   const { runStateMtime, checkpointMtime } = getRecoveryFileInfo(taskId)
   const checkpointFresher =
-    checkpointMtime !== null && runStateMtime !== null && checkpointMtime > runStateMtime
-  const crashedMidTurn = checkpointFresher && runState !== null && !interrupted
+    checkpointMtime !== null && (runStateMtime === null || checkpointMtime > runStateMtime)
+  const crashedMidTurn = checkpointFresher && (runState === null || !interrupted)
 
   // An on-disk transcript has no live run behind it in this process, so any
   // card still marked running is history (crash, Stop, lost result). Demote at
