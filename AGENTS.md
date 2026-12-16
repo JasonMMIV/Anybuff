@@ -36,6 +36,12 @@ an Electron desktop shell. Read "AnyBuff 專案全貌與維護者指南.md" (§2
   `auto` must stay byte-identical (body-composition test). Anthropic `auto` is
   the deliberate exception: it now sends `output_config.effort` instead of
   being silently stripped by the SDK schema.
+- **Plan documents are local-only**: developer plan/working documents (e.g.
+  `*計畫*.md`, `*計劃*.md`, `PLAN.md`, `*-plan.md`, `plans/`) must never be
+  committed or pushed. They are gitignored; never `git add -f` them. A tracked
+  pre-commit hook (enable once with `git config core.hooksPath .githooks`)
+  blocks staged plan docs, and `bun run check:plan-docs` audits tracked files.
+  If one slips in, untrack it with `git rm --cached` instead of committing it.
 
 ## Build & verify loop
 

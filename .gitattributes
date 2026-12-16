@@ -1,0 +1,2 @@
+# Git hooks must stay LF so they execute on every platform.
+.githooks/* text eol=lf

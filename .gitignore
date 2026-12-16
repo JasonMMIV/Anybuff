@@ -69,7 +69,18 @@ scratch-*
 # Ad-hoc investigation scripts — scratch, never committed
 scripts/_tmp-*
 
-# Developer notes — local only, never committed
+# Developer notes & plan documents — local only, never committed or pushed.
+# Generalized patterns catch any developer plan doc regardless of naming; see
+# AGENTS.md ("Plan documents are local-only"). Never force-add these.
+*計畫*
+*計劃*
+*计划*
+*计画*
+[Pp]lan*.md
+*-plan*.md
+*_plan*.md
+plans/
+docs/plans/
 PLAN.md
 AnyBuff 手動壓縮優化計畫.md
 AnyBuff 多分頁並行執行實作計畫.md

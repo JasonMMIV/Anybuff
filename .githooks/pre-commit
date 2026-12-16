@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reject staged local-only developer plan documents (see AGENTS.md).
+exec bun scripts/check-plan-docs.ts --staged
