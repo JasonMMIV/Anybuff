@@ -1,5 +1,5 @@
 /**
- * AnyBuff image generation seam (ADR-43 draft).
+ * AnyBuff image generation seam (ADR-43).
  *
  * Everything provider-specific lives here: model routing, profile selection,
  * HTTP, response decoding, byte validation, atomic asset storage and the

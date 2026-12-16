@@ -51,7 +51,7 @@
  * Only this file's generator output reaches the desktop bundle; upstream
  * agents/ stays untouched (upstream-mergeable, ADR-1/ADR-6).
  *
- * Output: desktop/src/main/agents/bundled-agents.ts (plain data module).
+ * Output: packages/host-core/src/agents/bundled-agents.ts (plain data module).
  */
 
 import * as fs from 'fs'
