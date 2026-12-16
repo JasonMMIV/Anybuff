@@ -17,6 +17,15 @@ import {
   retargetQueuedCwd,
   retargetTabProjectPath
 } from './utils/move-conversation'
+import {
+  appendUniqueAttachments,
+  base64ToBytes,
+  checkMessageBudget,
+  classifyImageExtension,
+  normalizeImageBytes,
+  VISION_IMAGE_SPEC,
+  type ImageSkipCode
+} from './utils/image-normalize'
 import DiagnosticsModal from './components/DiagnosticsModal'
 import RunElapsed from './components/RunElapsed'
 import {
@@ -308,6 +317,49 @@ function resolveProjectPath(cwd: string | null, path: string): string {
   if (!cwd) return path
   if (path.startsWith('/') || path.startsWith('\\') || /^[a-zA-Z]:[\\/]/.test(path)) return path
   return absPath(cwd, path)
+}
+
+/**
+ * The real path behind an attachment. `@`-mention attachments keep a
+ * project-relative path (their text token dedupes by it), file-picker/drop
+ * attachments carry an absolute one; comparisons always use the resolved form
+ * (ADR-44) so the same file is never attached twice under two spellings.
+ */
+function attachmentAbsPath(att: { path: string; isRelative: boolean }, cwd: string | null): string {
+  return att.isRelative && cwd ? absPath(cwd, att.path) : att.path
+}
+
+type ReadFileDataResult = {
+  ok: boolean
+  code?: 'too-large' | 'binary' | 'missing' | 'not-a-file'
+  base64?: string
+}
+
+/**
+ * `AnyBuff:readFileData` that never rejects. A rejected IPC/WS call (host down
+ * mid-drop) degrades to `null`, which the callers turn into a structured skip
+ * chip — ADR-44 must never fail silently with an unhandled rejection.
+ */
+async function readFileDataOrNull(path: string): Promise<ReadFileDataResult | null> {
+  try {
+    return (await window.AnyBuff.readFileData(path)) as ReadFileDataResult
+  } catch (error) {
+    // Never log the path (privacy; ADR-44 §3.5).
+    console.warn('[anybuff-image] readFileData failed:', error)
+    return null
+  }
+}
+
+type PathInfoResult = { ok: boolean; isDir?: boolean; name?: string }
+
+/** `AnyBuff:pathInfo` that never rejects (host down → null). */
+async function pathInfoOrNull(path: string): Promise<PathInfoResult | null> {
+  try {
+    return (await window.AnyBuff.pathInfo(path)) as PathInfoResult
+  } catch (error) {
+    console.warn('[anybuff] pathInfo failed:', error)
+    return null
+  }
 }
 
 /**
@@ -889,6 +941,9 @@ export default function App() {
   /** Mirrors for the draft-sync effect (which runs on every render). */
   const attachmentsRef = useRef(attachments)
   attachmentsRef.current = attachments
+  /** ADR-44: monotonic key source for pasted images — `clipboard:<counter>`.
+   *  Never derived from the file name: two screenshots are both `image.png`. */
+  const clipboardSeqRef = useRef(0)
   const interviewArmedRef = useRef(interviewArmed)
   interviewArmedRef.current = interviewArmed
 
@@ -2423,9 +2478,15 @@ export default function App() {
           if (cwd && fileCandidates.includes(rel)) mentionPaths.add(rel)
         }
       }
-      const allAttachments = [...(extraAttachments ?? attachments)]
+      // Read the synchronous commit ref (ADR-44): an ingest that finished
+      // before this render owns the freshest list, not the render snapshot.
+      const allAttachments = [...(extraAttachments ?? attachmentsRef.current)]
       for (const rel of mentionPaths) {
-        if (!allAttachments.some((a) => a.path === rel)) {
+        // Resolved comparison (ADR-44): an image attached through the @ menu
+        // keeps its relative path, so `a.path === rel` alone would miss an
+        // absolute attachment of the same file and re-emit it as [unreadable].
+        const target = cwd ? absPath(cwd, rel) : rel
+        if (!allAttachments.some((a) => attachmentAbsPath(a, cwd) === target)) {
           allAttachments.push({ path: rel, name: basenameOf(rel), isDir: false, isRelative: true })
         }
       }
@@ -2436,6 +2497,12 @@ export default function App() {
           const full = att.isRelative ? absPath(cwd, att.path) : att.path
           if (isPreview) {
             lines.push(`\n<file path="${att.path}">\n(preview content)\n</file>`)
+            continue
+          }
+          // ADR-44: a skipped image must never look like an attached one, so
+          // the skip branch has to come BEFORE the isImage marker.
+          if (att.skipReason) {
+            lines.push(`\n[image skipped (${att.skipReason}): ${att.name}]`)
             continue
           }
           // #4 image attachments ride the multimodal content channel (base64),
@@ -2449,12 +2516,27 @@ export default function App() {
             const files = flattenTree(tree, full)
             lines.push(`\n<folder path="${att.path}">\n${files.slice(0, 200).join('\n')}\n</folder>`)
           } else {
-            const res = (await window.AnyBuff.readFile(full)) as { ok: boolean; content?: string; error?: string }
-            if (res.ok) {
-              const content = (res.content ?? '').slice(0, 120_000)
-              lines.push(`\n<file path="${att.path}">\n${content}\n</file>`)
+            // A hand-typed `@foo.png` never entered the attach-time pipeline,
+            // so there are no normalized pixels to send. HEIC/TIFF keep their
+            // structured reason; other image extensions point at the attach
+            // path instead of feeding the bytes to [unreadable: Binary…].
+            const imageKind = classifyImageExtension(att.path)
+            if (imageKind === 'unsupported-heic' || imageKind === 'unsupported-tiff') {
+              const code: ImageSkipCode =
+                imageKind === 'unsupported-heic' ? 'image-unsupported-heic' : 'image-unsupported-tiff'
+              lines.push(`\n[image skipped (${code}): ${att.name}]`)
+            } else if (imageKind !== 'not-image') {
+              lines.push(
+                `\n<file path="${att.path}">\n[image not attached — use the attach button, drag & drop, or the @ menu so the model receives the image]\n</file>`
+              )
             } else {
-              lines.push(`\n<file path="${att.path}">\n[unreadable: ${res.error}]\n</file>`)
+              const res = (await window.AnyBuff.readFile(full)) as { ok: boolean; content?: string; error?: string }
+              if (res.ok) {
+                const content = (res.content ?? '').slice(0, 120_000)
+                lines.push(`\n<file path="${att.path}">\n${content}\n</file>`)
+              } else {
+                lines.push(`\n<file path="${att.path}">\n[unreadable: ${res.error}]\n</file>`)
+              }
             }
           }
         }
@@ -2473,7 +2555,7 @@ export default function App() {
       const final = [body, lines.join('\n\n'), refsBlock].filter(Boolean).join('\n\n')
       return { prompt: final, referencedTaskIds }
     },
-    [attachments, skills, fileCandidates, cwd, conversationMentions]
+    [skills, fileCandidates, cwd, conversationMentions]
   )
 
   /* ── #2 執行中訊息佇列：edit / reorder / delete / promote ── */
@@ -2567,12 +2649,18 @@ export default function App() {
     })
   }, [activeQueueTaskId, activeQueueCwd])
 
-  /** #4: turn image attachments into SDK RunImagePart base64 content. */
+  /** #4: turn image attachments into SDK RunImagePart base64 content. ADR-44:
+   *  the media type was fixed at attach time — never re-sniff the bytes here. */
   const buildImageContent = useCallback(
     (atts: Attachment[]): Array<{ type: 'image'; image: string; mediaType: string }> => {
       const parts: Array<{ type: 'image'; image: string; mediaType: string }> = []
       for (const att of atts) {
         if (!att.isImage) continue
+        if (att.skipReason) {
+          // The composer already shows a warning chip; keep a diagnosable trace.
+          console.warn(`[anybuff-image] skip code=${att.skipReason} name=${att.name}`)
+          continue
+        }
         if (!att.previewUrl) {
           // Silently dropping an attachment makes the model answer as if it had
           // seen the image; at minimum leave a diagnosable trace.
@@ -2580,15 +2668,18 @@ export default function App() {
           continue
         }
         const commaIdx = att.previewUrl.indexOf(',')
-        const meta = /^data:([^;]+);/.exec(att.previewUrl.slice(0, commaIdx >= 0 ? commaIdx : 0))
         const base64 = commaIdx >= 0 ? att.previewUrl.slice(commaIdx + 1) : ''
-        if (base64) {
-          const semiIdx = att.previewUrl.indexOf(';')
-          const fallbackType = semiIdx > 5 ? att.previewUrl.slice(5, semiIdx) : 'image/png'
-          parts.push({ type: 'image', image: base64, mediaType: meta?.[1] ?? fallbackType })
-        } else {
+        if (!base64) {
           console.warn('[anybuff-image] attached image preview is not a data URL; not sent to the model')
+          continue
         }
+        // Defensive only: this header is the one we generated from att.mediaType.
+        const headerType = /^data:([^;,]+)/.exec(att.previewUrl)?.[1]
+        parts.push({
+          type: 'image',
+          image: base64,
+          mediaType: att.mediaType ?? headerType ?? 'image/png'
+        })
       }
       return parts
     },
@@ -2620,7 +2711,7 @@ export default function App() {
       const sendTabId = activeTabIdRef.current
       const sendDraftKey = draftKeyRef.current
       const sendCwd = cwd
-      const sendAttachments = opts?.attachments ?? attachments
+      const sendAttachments = opts?.attachments ?? attachmentsRef.current
       const sendModel = opts?.selection?.model || activeModel
       const sendReasoningEffort = opts?.selection?.reasoningEffort || reasoningEffort
       const sendTaskId = currentTaskRef.current ?? (isPreview ? (sendTabId ?? 'preview') : null)
@@ -2878,6 +2969,9 @@ export default function App() {
         // The attachment strip belongs to the turn it was attached in — the
         // queued message already baked its contents into finalPrompt above.
         setAttachments([])
+        // Keep the synchronous ingest ref in lockstep (ADR-44): an image that
+        // finishes normalizing right now must not resurrect the cleared strip.
+        attachmentsRef.current = []
         return
       }
 
@@ -2886,6 +2980,7 @@ export default function App() {
       // this message is submitted the strip clears instead of persisting into
       // the next turn (or next task).
       setAttachments([])
+      attachmentsRef.current = []
       changedFilesRef.current = []
       accumulatedFileChangesRef.current = []
       autoScrollRef.current = true
@@ -3080,7 +3175,7 @@ export default function App() {
       }
       setNotice((prev) => (prev && prev.includes('Stop requested') ? null : prev))
     }
-  }, [prompt, cwd, agentMode, activeModel, reasoningEffort, buildFinalPrompt, buildImageContent, refreshProjects, setViewTask, bindActiveTabToTask, interviewArmed, attachments])
+  }, [prompt, cwd, agentMode, activeModel, reasoningEffort, buildFinalPrompt, buildImageContent, refreshProjects, setViewTask, bindActiveTabToTask, interviewArmed])
 
   /** #5 第二批：/review 範圍選擇面板的送出入口 —— 以預建提示詞走正常送出流程。 */
   const runReviewScope = useCallback(
@@ -3437,6 +3532,7 @@ export default function App() {
       const next = draftsRef.current.get(key) ?? EMPTY_COMPOSER_DRAFT
       const nextSession = composerSessionsRef.current.get(key) ?? emptyComposerSession()
       setAttachments(nextSession.attachments)
+      attachmentsRef.current = nextSession.attachments
       setInterviewArmed(nextSession.interviewArmed)
       pendingBashRef.current = nextSession.bashResults
       setPrompt(next.text)
@@ -4138,81 +4234,342 @@ export default function App() {
     persistRunGuardrails(maxAgentStepsRef.current, mode)
   }, [persistRunGuardrails])
 
-  // Attachments (dialog picker + drag & drop both land here as absolute paths)
-  const onAttachFilesPaths = useCallback(async (paths: string[]) => {
-    if (isPreview) {
-      // No preload bridge in browser preview — attach by display name only.
-      setAttachments((prev) => {
-        const next = [...prev]
-        for (const p of paths) {
-          if (!next.some((x) => x.path === p)) {
-            next.push({ path: p, name: basenameOf(p), isDir: false, isRelative: true })
-          }
-        }
-        return next
-      })
-      return
-    }
-    const added: Attachment[] = []
-    for (const p of paths) {
-      const info = (await window.AnyBuff.pathInfo(p)) as { ok: boolean; isDir?: boolean; name?: string }
-      if (info.ok) {
-        added.push({ path: p, name: info.name ?? basenameOf(p), isDir: Boolean(info.isDir), isRelative: false })
-      }
-    }
-    setAttachments((prev) => {
-      const next = [...prev]
-      for (const a of added) {
-        if (!next.some((x) => x.path === a.path)) next.push(a)
-      }
-      return next
-    })
+  /**
+   * Attach-time commit (ADR-44): `attachmentsRef` is written synchronously so
+   * two async ingests finishing in the same tick stay first-come-first-served
+   * (the render-assigned mirror alone would let the second one clobber the first).
+   */
+  const commitAttachments = useCallback((add: (prev: Attachment[]) => Attachment[]) => {
+    const next = add(attachmentsRef.current)
+    if (next === attachmentsRef.current) return
+    attachmentsRef.current = next
+    setAttachments(next)
   }, [])
+
+  /**
+   * ADR-44 single encoding point: normalize image bytes, apply the per-message
+   * budget, then commit. `path` is only set for path-backed attachments —
+   * pasted images get a unique `clipboard:<counter>` key. Capturing the draft
+   * key + cwd up front keeps a slow decode from landing in another tab.
+   */
+  const ingestImageAttachments = useCallback(
+    async (
+      entries: {
+        bytes: Uint8Array
+        name: string
+        /** OS/clipboard declared type — logged only, magic bytes decide. */
+        declaredMime?: string
+        path?: string
+        isRelative?: boolean
+      }[]
+    ) => {
+      if (entries.length === 0) return
+      const ingestDraftKey = draftKeyRef.current
+      const ingestCwd = cwdRef.current
+      const prepared: Attachment[] = []
+      let rejected = 0
+      for (const entry of entries) {
+        const known = [...attachmentsRef.current, ...prepared]
+        // A duplicate of an already-attached file is a silent no-op. This check
+        // must come BEFORE the budget pre-flight: re-dropping the same images
+        // at the 8-image cap must not report a bogus budget rejection.
+        if (entry.path) {
+          const entryKey = attachmentAbsPath(
+            { path: entry.path, isRelative: entry.isRelative ?? false },
+            ingestCwd
+          )
+          if (known.some((a) => attachmentAbsPath(a, ingestCwd) === entryKey)) continue
+        }
+        // Cheap pre-flight: never decode/encode an image the 8-image cap will
+        // reject anyway (nine large screenshots used to be fully re-encoded
+        // before six of them were thrown away). The exact char budget still
+        // runs on the finished bytes below.
+        const preflight = checkMessageBudget(known, { base64Chars: 0, isImage: true })
+        if (!preflight.ok) {
+          rejected += 1
+          continue
+        }
+        const normalized = await normalizeImageBytes(entry.bytes, entry.name, {
+          declaredMime: entry.declaredMime
+        })
+        prepared.push({
+          path: entry.path ?? `clipboard:${++clipboardSeqRef.current}`,
+          name: entry.name,
+          isDir: false,
+          isRelative: entry.isRelative ?? false,
+          isImage: true,
+          ...(normalized.ok
+            ? {
+                mediaType: normalized.mediaType,
+                base64Chars: normalized.base64Chars,
+                previewUrl: normalized.previewUrl
+              }
+            : { skipReason: normalized.code })
+        })
+      }
+      if (draftKeyRef.current !== ingestDraftKey || cwdRef.current !== ingestCwd) {
+        console.warn('[anybuff-image] attach discarded: the active draft changed while normalizing')
+        setNotice('Images were not attached — the conversation changed while they were being prepared.')
+        return
+      }
+      // Exact budget pass on the normalized bytes. Deliberately side-effect
+      // free: the commit callback below must stay a pure list transform.
+      const accepted: Attachment[] = []
+      for (const attachment of prepared) {
+        const known = [...attachmentsRef.current, ...accepted]
+        const key = attachmentAbsPath(attachment, ingestCwd)
+        if (known.some((a) => attachmentAbsPath(a, ingestCwd) === key)) continue
+        const budget = checkMessageBudget(known, {
+          base64Chars: attachment.base64Chars ?? 0,
+          isImage: Boolean(attachment.isImage),
+          skipReason: attachment.skipReason
+        })
+        if (!budget.ok) {
+          rejected += 1
+          continue
+        }
+        accepted.push(attachment)
+      }
+      if (accepted.length > 0) {
+        commitAttachments((prev) =>
+          appendUniqueAttachments(prev, accepted, (att) => attachmentAbsPath(att, ingestCwd))
+        )
+      }
+      if (rejected > 0) {
+        setNotice(
+          `Image not attached — a message carries at most ${VISION_IMAGE_SPEC.maxImagesPerMessage} images ` +
+            `within ${VISION_IMAGE_SPEC.maxMessageBase64Chars.toLocaleString()} base64 characters.`
+        )
+      }
+    },
+    [commitAttachments]
+  )
+
+  // Attachments (dialog picker + drag & drop both land here as absolute paths)
+  const onAttachFilesPaths = useCallback(
+    async (paths: string[]) => {
+      if (isPreview) {
+        // No preload bridge in browser preview — attach by display name only.
+        commitAttachments((prev) =>
+          appendUniqueAttachments(
+            prev,
+            paths.map((p) => ({ path: p, name: basenameOf(p), isDir: false, isRelative: true }))
+          )
+        )
+        return
+      }
+      // Refs, not `cwd` deps: these callbacks stay stable, and the checks below
+      // still catch a tab switch or project retarget while files are read.
+      const ingestDraftKey = draftKeyRef.current
+      const ingestCwd = cwdRef.current
+      let failed = 0
+      const plain: Attachment[] = []
+      const images: { bytes: Uint8Array; name: string; path: string }[] = []
+      for (const p of paths) {
+        const imageKind = classifyImageExtension(p)
+        if (imageKind === 'unsupported-heic' || imageKind === 'unsupported-tiff') {
+          // Short-circuit BEFORE readFileData: the host would answer `binary`
+          // (or `too-large`) and the structured chip would never show.
+          plain.push({
+            path: p,
+            name: basenameOf(p),
+            isDir: false,
+            isRelative: false,
+            isImage: true,
+            skipReason:
+              imageKind === 'unsupported-heic' ? 'image-unsupported-heic' : 'image-unsupported-tiff'
+          })
+          continue
+        }
+        if (imageKind === 'supported') {
+          if (attachmentsRef.current.some((a) => attachmentAbsPath(a, ingestCwd) === p)) continue
+          // A rejected IPC/WS read (host died mid-drop) becomes a structured
+          // chip below instead of an unhandled rejection (ADR-44: never silent).
+          const res = await readFileDataOrNull(p)
+          if (!res?.ok || !res.base64) {
+            if (!res) setNotice('Image not attached — the host did not respond.')
+            plain.push({
+              path: p,
+              name: basenameOf(p),
+              isDir: false,
+              isRelative: false,
+              isImage: true,
+              skipReason: res?.code === 'too-large' ? 'image-too-large' : 'image-invalid'
+            })
+            continue
+          }
+          // `readFileData` already enforced its 8 MiB image ceiling (Gap #14);
+          // no second constant here.
+          images.push({ bytes: base64ToBytes(res.base64), name: basenameOf(p), path: p })
+          continue
+        }
+        const info = await pathInfoOrNull(p)
+        if (info?.ok) {
+          plain.push({ path: p, name: info.name ?? basenameOf(p), isDir: Boolean(info.isDir), isRelative: false })
+        } else {
+          failed += 1
+        }
+      }
+      if (draftKeyRef.current !== ingestDraftKey || cwdRef.current !== ingestCwd) {
+        console.warn('[anybuff-image] attach discarded: the active draft changed while reading files')
+        setNotice('Files were not attached — the conversation changed while they were being prepared.')
+        return
+      }
+      if (failed > 0) setNotice(`${failed} file(s) could not be attached.`)
+      if (plain.length > 0) commitAttachments((prev) => appendUniqueAttachments(prev, plain))
+      await ingestImageAttachments(images)
+    },
+    [commitAttachments, ingestImageAttachments, isPreview]
+  )
 
   const onAttachFiles = useCallback(async () => {
     if (isPreview) {
-      setAttachments((prev) => [...prev, { path: 'src/calculator.js', name: 'calculator.js', isDir: false, isRelative: true }])
+      commitAttachments((prev) =>
+        appendUniqueAttachments(prev, [
+          { path: 'src/calculator.js', name: 'calculator.js', isDir: false, isRelative: true }
+        ])
+      )
       return
     }
     const paths = (await window.AnyBuff.selectFiles()) as string[]
     if (paths.length > 0) await onAttachFilesPaths(paths)
-  }, [onAttachFilesPaths])
+  }, [commitAttachments, onAttachFilesPaths, isPreview])
 
-  const onAttachFilesPath = useCallback((relPath: string) => {
-    setAttachments((prev) =>
-      prev.some((a) => a.path === relPath)
-        ? prev
-        : [...prev, { path: relPath, name: basenameOf(relPath), isDir: false, isRelative: true }]
-    )
-  }, [])
+  const onAttachFilesPath = useCallback(
+    async (relPath: string) => {
+      const imageKind = classifyImageExtension(relPath)
+      if (imageKind === 'not-image') {
+        commitAttachments((prev) =>
+          prev.some((a) => a.path === relPath)
+            ? prev
+            : [...prev, { path: relPath, name: basenameOf(relPath), isDir: false, isRelative: true }]
+        )
+        return
+      }
+      if (imageKind === 'unsupported-heic' || imageKind === 'unsupported-tiff') {
+        const skipReason: ImageSkipCode =
+          imageKind === 'unsupported-heic' ? 'image-unsupported-heic' : 'image-unsupported-tiff'
+        commitAttachments((prev) =>
+          prev.some((a) => a.path === relPath)
+            ? prev
+            : [
+                ...prev,
+                {
+                  path: relPath,
+                  name: basenameOf(relPath),
+                  isDir: false,
+                  isRelative: true,
+                  isImage: true,
+                  skipReason
+                }
+              ]
+        )
+        return
+      }
+      // Project-relative @-menu image: read + normalize, but KEEP the relative
+      // path — an absolute one would break buildFinalPrompt's mention dedupe
+      // and re-emit the same file as an [unreadable] text attachment.
+      const ingestDraftKey = draftKeyRef.current
+      const ingestCwd = cwdRef.current
+      const absolute = resolveProjectPath(ingestCwd, relPath)
+      // Re-picking an already-attached image must not re-read/re-decode it.
+      if (attachmentsRef.current.some((a) => attachmentAbsPath(a, ingestCwd) === absolute)) return
+      const res = await readFileDataOrNull(absolute)
+      if (!res?.ok || !res.base64) {
+        if (!res) setNotice('Image not attached — the host did not respond.')
+        commitAttachments((prev) =>
+          prev.some((a) => a.path === relPath)
+            ? prev
+            : [
+                ...prev,
+                {
+                  path: relPath,
+                  name: basenameOf(relPath),
+                  isDir: false,
+                  isRelative: true,
+                  isImage: true,
+                  skipReason: res?.code === 'too-large' ? 'image-too-large' : 'image-invalid'
+                }
+              ]
+        )
+        return
+      }
+      if (draftKeyRef.current !== ingestDraftKey || cwdRef.current !== ingestCwd) {
+        console.warn('[anybuff-image] attach discarded: the active draft changed while reading the image')
+        setNotice('Image not attached — the conversation changed while it was being read.')
+        return
+      }
+      await ingestImageAttachments([
+        { bytes: base64ToBytes(res.base64), name: basenameOf(relPath), path: relPath, isRelative: true }
+      ])
+    },
+    [commitAttachments, ingestImageAttachments]
+  )
 
-  const onRemoveAttachment = useCallback((path: string) => {
-    setAttachments((prev) => prev.filter((a) => a.path !== path))
-  }, [])
+  /** ADR-44: dropped Files without a filesystem path (Android WebView / browser
+   *  preview) join the same bytes entry as clipboard paste. */
+  const onAttachImageFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return
+      if (isPreview) {
+        await onAttachFilesPaths(files.map((file) => file.name))
+        return
+      }
+      const entries: { bytes: Uint8Array; name: string; declaredMime: string }[] = []
+      for (const file of files) {
+        if (!file.type.startsWith('image/')) continue
+        try {
+          entries.push({
+            bytes: new Uint8Array(await file.arrayBuffer()),
+            name: file.name || 'dropped-image',
+            declaredMime: file.type
+          })
+        } catch (error) {
+          // The drag source vanished mid-drop: keep it as a visible skip chip
+          // instead of rejecting the whole (un-awaited) callback.
+          console.warn(`[anybuff-image] read failed name=${file.name || 'dropped-image'}:`, error)
+          entries.push({
+            bytes: new Uint8Array(0),
+            name: file.name || 'dropped-image',
+            declaredMime: file.type
+          })
+        }
+      }
+      await ingestImageAttachments(entries)
+    },
+    [ingestImageAttachments, isPreview, onAttachFilesPaths]
+  )
+
+  const onRemoveAttachment = useCallback(
+    (path: string) => {
+      // `commitAttachments` (not a bare setAttachments) so an async image ingest
+      // finishing in the same tick cannot re-add the attachment just removed.
+      commitAttachments((prev) => {
+        const next = prev.filter((a) => a.path !== path)
+        return next.length === prev.length ? prev : next
+      })
+    },
+    [commitAttachments]
+  )
 
   /**
-   * #4 圖片附件／剪貼簿貼圖: composer paste lands here as data URLs. The strip
-   * shows a thumbnail; on send the data URL is split into the base64 part the
-   * SDK's multimodal content channel expects (no file on disk required).
+   * #4 圖片附件／剪貼簿貼圖: the composer hands over raw bytes and App is the
+   * single normalize + budget gate (ADR-44). Every paste gets a unique
+   * `clipboard:<counter>` key, so two screenshots both named `image.png` both
+   * survive (name-based dedupe used to drop the second one silently).
    */
-  const onPasteImages = useCallback((images: { dataUrl: string; mediaType: string; name: string }[]) => {
-    setAttachments((prev) => {
-      const next = [...prev]
-      for (const img of images) {
-        const key = `clipboard:${img.name}`
-        if (next.some((a) => a.path === key)) continue
-        next.push({
-          path: key,
-          name: img.name,
-          isDir: false,
-          isRelative: false,
-          isImage: true,
-          previewUrl: img.dataUrl
-        })
-      }
-      return next
-    })
-  }, [])
+  const onPasteImages = useCallback(
+    (images: { bytes: Uint8Array; name: string; declaredMime: string }[]) => {
+      void ingestImageAttachments(
+        images.map((image) => ({
+          bytes: image.bytes,
+          name: image.name,
+          declaredMime: image.declaredMime
+        }))
+      )
+    },
+    [ingestImageAttachments]
+  )
 
   // Right panel tab
   const onRightTab = useCallback((tab: RightTab) => {
@@ -6356,8 +6713,9 @@ export default function App() {
                     disabled={!hasProvider}
                     attachments={attachments}
                     onAttachFiles={() => void onAttachFiles()}
-                    onAttachFilesPath={onAttachFilesPath}
+                    onAttachFilesPath={(relPath) => void onAttachFilesPath(relPath)}
                     onAttachFilesPaths={(paths) => void onAttachFilesPaths(paths)}
+                    onAttachImageFiles={(files) => void onAttachImageFiles(files)}
                     onPasteImages={onPasteImages}
                     onRemoveAttachment={onRemoveAttachment}
                     providers={models}

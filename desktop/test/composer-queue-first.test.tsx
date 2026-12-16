@@ -26,6 +26,7 @@ const base = {
   onAttachFiles: () => {},
   onAttachFilesPath: () => {},
   onAttachFilesPaths: () => {},
+  onAttachImageFiles: () => {},
   onPasteImages: () => {},
   onRemoveAttachment: () => {},
   providers: [{ id: 'p', label: 'P', models: ['m'] }],

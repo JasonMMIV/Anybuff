@@ -3,6 +3,7 @@ import { ArrowUpIcon, ChatIcon, FolderIcon, FolderOpenIcon, HammerIcon, Lightbul
 import CustomSelect from './CustomSelect'
 import { buildConversationMenu, conversationToken, defaultExpandedProject, filterConversations, groupConversationsByProject, isCompleteConversationToken, type MentionConversationInfo } from '../utils/conversation-mentions'
 import { timeAgo } from '../utils/time-ago'
+import type { ImageSkipCode } from '../utils/image-normalize'
 
 export interface Attachment {
   path: string
@@ -14,6 +15,23 @@ export interface Attachment {
   isImage?: boolean
   /** #4 preview data URL for image attachments (renderer-side only). */
   previewUrl?: string
+  /** ADR-44: media type fixed at attach time (magic bytes win over the name). */
+  mediaType?: string
+  /** ADR-44: base64 length of the normalized bytes (the single-image budget unit). */
+  base64Chars?: number
+  /** ADR-44: set when normalization refused the image — it is never sent. */
+  skipReason?: ImageSkipCode
+}
+
+/** ADR-44: short hover copy for an image that will not reach the model. */
+const SKIP_REASON_LABELS: Record<ImageSkipCode, string> = {
+  'image-invalid': 'Not a readable image',
+  'image-too-large': 'Image file is too large',
+  'image-too-many-pixels': 'Image resolution is too large',
+  'image-unsupported-heic': 'HEIC/HEIF is not supported — convert it to PNG or JPEG',
+  'image-unsupported-tiff': 'TIFF is not supported — convert it to PNG or JPEG',
+  'image-decode-failed': 'The image could not be decoded',
+  'image-unreachable-size': 'The image could not be compressed below the size limit'
 }
 
 export interface SkillInfo {
@@ -70,8 +88,11 @@ interface ComposerProps {
   onAttachFilesPath: (relPath: string) => void
   /** Attach one or more absolute paths (e.g. files dropped from the OS file explorer). */
   onAttachFilesPaths: (paths: string[]) => void
-  /** #4 paste image(s) from the clipboard into the composer. */
-  onPasteImages: (images: { dataUrl: string; mediaType: string; name: string }[]) => void
+  /** #4 paste image(s) from the clipboard: raw bytes, normalized by App. */
+  onPasteImages: (images: { bytes: Uint8Array; name: string; declaredMime: string }[]) => void
+  /** ADR-44: dropped image Files with no filesystem path (Android WebView,
+   *  browser preview). App reads the bytes through the same normalize gate. */
+  onAttachImageFiles: (files: File[]) => void
   onRemoveAttachment: (path: string) => void
   providers: ProviderOption[]
   activeModel: string
@@ -306,6 +327,7 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     onAttachFiles,
     onAttachFilesPath,
     onAttachFilesPaths,
+    onAttachImageFiles,
     onPasteImages,
     onRemoveAttachment,
     providers,
@@ -691,22 +713,40 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     replaceToken(`/skill:${(skill as SkillInfo).name} `)
   }
 
-  /** Resolve dropped File objects to absolute paths via the preload bridge
-   *  (Electron ≥32 removed `File.path` from the renderer). */
-  const droppedPaths = useCallback(async (files: FileList | null): Promise<string[]> => {
-    if (!files || files.length === 0) return []
-    const out: string[] = []
-    for (const file of Array.from(files)) {
-      try {
-        // Browser preview mode has no preload bridge — fall back to the file name.
-        const path = window.AnyBuff?.getPathForFile ? window.AnyBuff.getPathForFile(file) : file.name
-        if (path) out.push(path)
-      } catch {
-        // Some dragged items (e.g. text snippets) have no backing file — skip them.
+  /** Resolve dropped File objects for the attach-time pipeline. Electron ≥32
+   *  removed `File.path`, so real paths come from the preload bridge. A bridge
+   *  that answers `''` means "no backing file" (OS clipboard entries, Android
+   *  WebView) — those image Files travel as bytes instead. With NO bridge at
+   *  all (browser preview) the old display-name-only behaviour is kept. */
+  const droppedEntries = useCallback(
+    async (files: FileList | null): Promise<{ paths: string[]; files: File[] }> => {
+      if (!files || files.length === 0) return { paths: [], files: [] }
+      const paths: string[] = []
+      const pathless: File[] = []
+      const bridge =
+        typeof window.AnyBuff?.getPathForFile === 'function' ? window.AnyBuff.getPathForFile : null
+      for (const file of Array.from(files)) {
+        try {
+          if (!bridge) {
+            // Browser preview: there is no host to read from — attach by name.
+            paths.push(file.name)
+            continue
+          }
+          const path = bridge(file)
+          if (path) {
+            paths.push(path)
+            continue
+          }
+          // No path, but an image: App normalizes the File bytes directly.
+          if (file.type.startsWith('image/')) pathless.push(file)
+        } catch {
+          // Some dragged items (e.g. text snippets) have no backing file.
+        }
       }
-    }
-    return out
-  }, [])
+      return { paths, files: pathless }
+    },
+    []
+  )
 
   // Drag & drop to attach files. The wrap element tracks a depth counter so
   // dragleave on a child never dismisses the overlay while a drop is still in
@@ -753,10 +793,11 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
       clearDragTimer()
       setDragOver(false)
       if (running) return
-      const paths = await droppedPaths(e.dataTransfer.files)
-      if (paths.length > 0) onAttachFilesPaths(paths)
+      const dropped = await droppedEntries(e.dataTransfer.files)
+      if (dropped.paths.length > 0) onAttachFilesPaths(dropped.paths)
+      if (dropped.files.length > 0) onAttachImageFiles(dropped.files)
     },
-    [running, droppedPaths, onAttachFilesPaths, clearDragTimer]
+    [running, droppedEntries, onAttachFilesPaths, clearDragTimer, onAttachImageFiles]
   )
 
   const modelLabel = useMemo(() => {
@@ -783,7 +824,8 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     return true
   }
 
-  /** #4: paste image(s) from the clipboard straight into the composer. */
+  /** #4: paste image(s) from the clipboard straight into the composer. The
+   *  bytes (not a data URL) go up to App — the single normalize gate (ADR-44). */
   const onPaste = useCallback(
     (e: React.ClipboardEvent) => {
       if (running) return
@@ -794,24 +836,21 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
         .filter((f): f is File => Boolean(f))
       if (images.length === 0) return
       e.preventDefault()
-      const processed = images.map((file, i) => ({
-        dataUrlPromise: new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(String(reader.result))
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(file)
-        }),
-        mediaType: file.type,
-        name: file.name || `clipboard-${Date.now()}-${i}.png`
-      }))
       void Promise.all(
-        processed.map((p) =>
-          p.dataUrlPromise
-            .then((dataUrl) => ({ dataUrl, mediaType: p.mediaType, name: p.name }))
-            .catch(() => null)
-        )
+        images.map(async (file, i) => {
+          try {
+            return {
+              bytes: new Uint8Array(await file.arrayBuffer()),
+              name: file.name || `clipboard-${Date.now()}-${i}.png`,
+              declaredMime: file.type
+            }
+          } catch {
+            return null
+          }
+        })
       ).then((results) => {
-        const ok = results.filter((r): r is { dataUrl: string; mediaType: string; name: string } => r !== null)
+        // `filter` infers the predicate: only successfully read Files survive.
+        const ok = results.filter((result) => result !== null)
         if (ok.length > 0) onPasteImages(ok)
       })
     },
@@ -851,19 +890,29 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
       )}
       {attachments.length > 0 && (
         <div className="attachment-strip">
-          {attachments.map((att) => (
-            <span key={att.path} className={`attachment-chip${att.isImage ? ' image-chip' : ''}`}>
-              {att.isImage && att.previewUrl ? (
-                <img className="attachment-thumb" src={att.previewUrl} alt={att.name} />
-              ) : (
-                <span aria-hidden="true">{att.isDir ? '📁' : '📄'}</span>
-              )}
-              <span className="attachment-name" title={att.path}>{att.name}</span>
-              <button className="chip-x" onClick={() => onRemoveAttachment(att.path)} title="Remove">
-                <XIcon size={10} />
-              </button>
-            </span>
-          ))}
+          {attachments.map((att) => {
+            const skipLabel = att.skipReason ? SKIP_REASON_LABELS[att.skipReason] : null
+            return (
+              <span
+                key={att.path}
+                className={`attachment-chip${att.isImage ? ' image-chip' : ''}${att.skipReason ? ' skipped-chip' : ''}`}
+              >
+                {skipLabel ? (
+                  <span className="attachment-warn" role="img" aria-label={skipLabel} title={skipLabel}>
+                    ⚠
+                  </span>
+                ) : att.isImage && att.previewUrl ? (
+                  <img className="attachment-thumb" src={att.previewUrl} alt={att.name} />
+                ) : (
+                  <span aria-hidden="true">{att.isDir ? '📁' : '📄'}</span>
+                )}
+                <span className="attachment-name" title={skipLabel ?? att.path}>{att.name}</span>
+                <button className="chip-x" onClick={() => onRemoveAttachment(att.path)} title="Remove">
+                  <XIcon size={10} />
+                </button>
+              </span>
+            )
+          })}
         </div>
       )}
 

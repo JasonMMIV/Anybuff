@@ -8746,6 +8746,20 @@ select option {
   padding-right: 6px;
 }
 
+/* ADR-44: an image normalization refused — it stays on the strip as a visible
+   warning chip (never a broken thumbnail) and is never sent to the model. */
+.attachment-chip.skipped-chip {
+  background: var(--red-soft);
+  border-color: rgba(224, 92, 92, 0.4);
+  color: var(--red);
+}
+
+.attachment-warn {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 1;
+}
+
 .attachment-thumb {
   width: 26px;
   height: 26px;
