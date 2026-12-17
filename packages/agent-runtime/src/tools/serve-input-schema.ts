@@ -183,8 +183,9 @@ export function serveInputSchema(
           // servers can reject the offending key by name.
           //
           // Do NOT add strict local validation here before aligning the
-          // synthetic `cb_easp` field that buildToolDescription advertises
-          // with what MCP tools actually accept (maintenance guide v3.42).
+          // synthetic `cb_easp` field that the removed legacy XML builders
+          // used to advertise with what MCP tools actually accept
+          // (maintenance guide v3.42).
           logUnknownParameters(value, declaredProperties, opts)
           return { success: true as const, value }
         } catch (error) {

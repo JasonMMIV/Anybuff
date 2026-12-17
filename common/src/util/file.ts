@@ -129,22 +129,6 @@ export type ProjectFileContext = {
   }
 }
 
-export const fileRegex =
-  /<write_file>\s*<path>([^<]+)<\/path>\s*<content>([\s\S]*?)<\/content>\s*<\/write_file>/g
-export const fileWithNoPathRegex = /<write_file>([\s\S]*?)<\/write_file>/g
-
-export const parseFileBlocks = (fileBlocks: string) => {
-  let fileMatch
-  const files: Record<string, string> = {}
-  while ((fileMatch = fileRegex.exec(fileBlocks)) !== null) {
-    const [, filePath, fileContent] = fileMatch
-    files[filePath] = fileContent.startsWith('\n')
-      ? fileContent.slice(1)
-      : fileContent
-  }
-  return files
-}
-
 export const getStubProjectFileContext = (): ProjectFileContext => ({
   projectRoot: '',
   cwd: '',

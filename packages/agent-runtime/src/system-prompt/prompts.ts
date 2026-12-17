@@ -110,18 +110,17 @@ User has typed "export". Export the current conversation. (It's ok to proceed ev
 2. The summary MUST be in Markdown format.
 3. The summary MUST include:
    - All key decisions made during the conversation.
-   - All significant file changes. If you have access to write_file blocks from our history, reproduce their paths and content accurately. If you only have diffs or descriptions of changes, summarize those.
+   - All significant file changes. If you have access to write_file tool calls from our history, reproduce their paths and content accurately. If you only have diffs or descriptions of changes, summarize those.
    - The reasoning behind those decisions and changes.
-4. Use the 'write_file' tool to save this Markdown summary to a new file with a generated name starting with the prefix 'codebuff-export-' like 'codebuff-export-topic-of-conversation.md' in the project root directory.
+4. Use the \`write_file\` tool to save this Markdown summary to a new file with a generated name starting with the prefix 'codebuff-export-' like 'codebuff-export-topic-of-conversation.md' in the project root directory. Call it with arguments shaped like:
 
-Write file tool format:
+{
+  "path": "codebuff-export-file-name.md",
+  "instructions": "Export of the conversation summary",
+  "content": "[Full markdown content here]"
+}
 
-<write_file>
-<path>codebuff-export-file-name.md${closeXml('path')}
-<content>
-[Insert markdown content here]
-${closeXml('content')}
-${closeXml('write_file')}
+These are real tool calls, not text to type out: never wrap them in XML tags or invent tool names.
 `.trim()
 
 const initPrompt = `

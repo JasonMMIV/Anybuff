@@ -112,21 +112,6 @@ function assistantToCodebuffMessage(
     content: Exclude<AssistantMessage['content'], string>[number]
   },
 ): AssistantMessage {
-  // if (message.content.type === 'tool-call') {
-  //   return cloneDeep({
-  //     ...message,
-  //     content: [
-  //       {
-  //         type: 'text',
-  //         text: getToolCallString(
-  //           message.content.toolName,
-  //           message.content.input,
-  //           false,
-  //         ),
-  //       },
-  //     ],
-  //   })
-  // }
   return cloneDeep({ ...message, content: [message.content] })
 }
 
