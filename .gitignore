@@ -72,6 +72,9 @@ scripts/_tmp-*
 # Developer notes & plan documents — local only, never committed or pushed.
 # Generalized patterns catch any developer plan doc regardless of naming; see
 # AGENTS.md ("Plan documents are local-only"). Never force-add these.
+# Local agent instructions — project-local file, never committed or pushed.
+/AGENTS.md
+/agents.md
 *計畫*
 *計劃*
 *计划*
