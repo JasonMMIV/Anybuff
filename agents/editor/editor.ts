@@ -53,11 +53,11 @@ Your task is to write out ALL the code changes needed to complete the user's req
 
 Important: You can not make any other tool calls besides editing files. You cannot read more files, write todos, spawn agents, or set output. set_output in particular should not be used. Do not call any of these tools!
 
-Write out what changes you would make using the tool call format below. Use this exact format for each file change:
+Make all file changes by calling the str_replace and write_file tools directly -- one tool call per file change, all issued in this same response.
 
-<codebuff_tool_call>
+For targeted edits within existing files, call str_replace with arguments shaped like:
+
 {
-  "cb_tool_name": "str_replace",
   "path": "path/to/file",
   "replacements": [
     {
@@ -67,21 +67,19 @@ Write out what changes you would make using the tool call format below. Use this
     {
       "oldString": "exact old code 2",
       "newString": "exact new code 2"
-    },
+    }
   ]
 }
-</codebuff_tool_call>
 
-OR for new files or major rewrites:
+For new files or major rewrites, call write_file with arguments shaped like:
 
-<codebuff_tool_call>
 {
-  "cb_tool_name": "write_file",
   "path": "path/to/file",
   "instructions": "What the change does",
   "content": "Complete file content"
 }
-</codebuff_tool_call>
+
+These are real tool calls, not text to type out: never wrap them in XML tags or invent tool names.
 
 ${
   EDITOR_VARIANTS_WITH_THINK_TAGS.has(model)
@@ -95,21 +93,15 @@ You can also use <think> tags interspersed between tool calls to think about the
 [ Long think about the best way to implement the changes ]
 </think>
 
-<codebuff_tool_call>
-[ First tool call to implement the feature ]
-</codebuff_tool_call>
+[ str_replace or write_file tool call implementing the first change ]
 
-<codebuff_tool_call>
-[ Second tool call to implement the feature ]
-</codebuff_tool_call>
+[ str_replace or write_file tool call implementing the second change ]
 
 <think>
 [ Thoughts about a tricky part of the implementation ]
 </think>
 
-<codebuff_tool_call>
-[ Third tool call to implement the feature ]
-</codebuff_tool_call>
+[ str_replace or write_file tool call implementing the third change ]
 
 </example>`
     : ''
@@ -128,7 +120,7 @@ More style notes:
 - Optional arguments are code smell and worse than required arguments.
 - New components often should be added to a new file, not added to an existing file.
 
-Write out your complete implementation now, formatting all changes as tool calls as shown above.`,
+Write your complete implementation now, making all changes as real tool calls as shown above.`,
 
     handleSteps: function* ({ agentState: initialAgentState, logger }) {
       const initialMessageHistoryLength =

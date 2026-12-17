@@ -76,3 +76,27 @@ describe('bundledAgents["browser-use"] (Patch #9)', () => {
     expect(instructions).toContain('new_page')
   })
 })
+
+describe('bundledAgents editor prompts (ADR-46 native tool calls)', () => {
+  const EDITOR_IDS = ['editor', 'editor-implementor'] as const
+
+  test('purges the legacy XML tool call teaching from the shipped prompts', () => {
+    for (const id of EDITOR_IDS) {
+      const agent = bundledAgents[id]
+      expect(agent).toBeDefined()
+      const instructionsPrompt: string = agent.instructionsPrompt
+      expect(instructionsPrompt).not.toContain('codebuff_tool_call')
+      expect(instructionsPrompt).not.toContain('cb_tool_name')
+    }
+  })
+
+  test('teaches the native edit tools instead', () => {
+    const editorPrompt: string = bundledAgents['editor'].instructionsPrompt
+    expect(editorPrompt).toContain('str_replace')
+    expect(editorPrompt).toContain('write_file')
+    const implementorPrompt: string =
+      bundledAgents['editor-implementor'].instructionsPrompt
+    expect(implementorPrompt).toContain('propose_str_replace')
+    expect(implementorPrompt).toContain('propose_write_file')
+  })
+})

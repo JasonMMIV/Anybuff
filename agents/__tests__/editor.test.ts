@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test'
 
 import { OPUS_MODEL } from '../constants'
+import { createBestOfNImplementor } from '../editor/best-of-n/editor-implementor'
 import editor, { createCodeEditor } from '../editor/editor'
 
 import type { AgentState, ToolCall } from '../types/agent-definition'
@@ -147,9 +148,9 @@ describe('editor agent', () => {
       expect(editor.instructionsPrompt).toContain('content')
     })
 
-    test('contains codebuff_tool_call format', () => {
-      expect(editor.instructionsPrompt).toContain('<codebuff_tool_call>')
-      expect(editor.instructionsPrompt).toContain('</codebuff_tool_call>')
+    test('does not use legacy XML tool call format', () => {
+      expect(editor.instructionsPrompt).not.toContain('codebuff_tool_call')
+      expect(editor.instructionsPrompt).not.toContain('cb_tool_name')
     })
 
     test('instructs not to call set_output', () => {
@@ -399,6 +400,20 @@ describe('editor agent', () => {
 
     test('mentions new components in new files', () => {
       expect(editor.instructionsPrompt).toContain('new file')
+    })
+  })
+
+  describe('editor-implementor instructions', () => {
+    const implementor = createBestOfNImplementor({ model: 'opus' })
+
+    test('does not use legacy XML tool call format', () => {
+      expect(implementor.instructionsPrompt).not.toContain('codebuff_tool_call')
+      expect(implementor.instructionsPrompt).not.toContain('cb_tool_name')
+    })
+
+    test('instructs native propose_* tool calls', () => {
+      expect(implementor.instructionsPrompt).toContain('propose_str_replace')
+      expect(implementor.instructionsPrompt).toContain('propose_write_file')
     })
   })
 })
