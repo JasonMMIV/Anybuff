@@ -16,6 +16,7 @@ import {
   findTaskRecord,
   getAppSettings,
   getProviderApiKeyOverrides,
+  loadTaskRunState,
   loadTaskTranscript,
   setTaskTitle,
   type TaskRecord,
@@ -48,6 +49,8 @@ export interface GenerateTitleOptions {
   apiKeyOverrides: Record<string, string>
   maxOutputTokens: number
   timeoutMs: number
+  /** Stable conversation id for provider session-attribution headers. */
+  conversationId?: string
 }
 
 export type GenerateTitleFn = (opts: GenerateTitleOptions) => Promise<string>
@@ -85,6 +88,18 @@ function logFallback(taskId: string, model: string, startedAt: number, reason: u
   )
 }
 
+/** Reuse the chat run's provider identity; legacy/imported tasks fall back to taskId. */
+function resolveProviderConversationId(taskId: string): string {
+  const runState = getSession(taskId)?.runState ?? loadTaskRunState(taskId)
+  if (runState && typeof runState === 'object' && !Array.isArray(runState)) {
+    const traceSessionId = (runState as { traceSessionId?: unknown }).traceSessionId
+    if (typeof traceSessionId === 'string' && traceSessionId.trim()) {
+      return traceSessionId
+    }
+  }
+  return taskId
+}
+
 /**
  * Shared writer: guards the title lock, calls the model, sanitizes, re-reads
  * the record, then writes `title` + emits the event. Callers decide the input
@@ -113,6 +128,9 @@ export async function runTitleGeneration(
       apiKeyOverrides: getProviderApiKeyOverrides(),
       maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       timeoutMs: DEFAULT_TIMEOUT_MS,
+      // Match the chat run's session attribution whenever its run state is
+      // available; taskId remains the stable legacy/import fallback.
+      conversationId: resolveProviderConversationId(taskId),
     })
     const title = sanitizeGeneratedTitle(raw, input.firstMessage)
     if (!title) {

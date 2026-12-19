@@ -33,6 +33,7 @@ import {
   clampReasoningEffortToLadder,
   findVerifiedReasoningLadder,
 } from './reasoning-effort'
+import { providerSessionHeaders } from './provider-session-headers'
 import { getRunOverrides } from './run-overrides'
 import {
   catalogContextWindow,
@@ -369,6 +370,32 @@ export function buildConfiguredProviderRequestBody(params: {
   return applyConfiguredProviderRequestCompatibility(merged, params.resolved)
 }
 
+export function mergeProviderSessionHeaders(
+  input: RequestInfo | URL,
+  headersInit: HeadersInit | undefined,
+  sessionHeaders: Record<string, string>,
+): Headers {
+  const merged = new Headers(headersInit)
+  // When a Request object is passed without `init.headers`, fetch would reuse
+  // its headers; since we are supplying `init.headers`, copy them first so
+  // injecting session headers never drops caller/request headers.
+  if (
+    headersInit === undefined &&
+    typeof Request !== 'undefined' &&
+    input instanceof Request
+  ) {
+    input.headers.forEach((value, key) => {
+      if (!merged.has(key)) merged.set(key, value)
+    })
+  }
+  // Existing request headers win: users can override the automatic contract
+  // via provider/model custom headers.
+  for (const [key, value] of Object.entries(sessionHeaders)) {
+    if (!merged.has(key)) merged.set(key, value)
+  }
+  return merged
+}
+
 function createConfiguredProviderFetch(
   resolved: ResolvedProviderModel,
   reasoningWire?: ReasoningWireDescriptor,
@@ -405,6 +432,23 @@ function createConfiguredProviderFetch(
         }
       } catch {
         // If the body is not JSON, pass it through unchanged.
+      }
+    }
+
+    const sessionHeaders = providerSessionHeaders({
+      providerId: resolved.providerId,
+      baseURL: resolved.provider.baseURL,
+      conversationId: getRunOverrides()?.conversationId,
+    })
+    if (Object.keys(sessionHeaders).length > 0) {
+      const baseInit = transformedInit ?? {}
+      transformedInit = {
+        ...baseInit,
+        headers: mergeProviderSessionHeaders(
+          input,
+          baseInit.headers,
+          sessionHeaders,
+        ),
       }
     }
 

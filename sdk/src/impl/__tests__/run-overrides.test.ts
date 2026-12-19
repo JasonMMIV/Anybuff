@@ -51,6 +51,16 @@ describe('run overrides', () => {
     })
   })
 
+  test('conversation id alone activates the override scope', async () => {
+    expect(getRunOverrides()).toBeUndefined()
+    await withRunOverrides({ conversationId: 'conv-only' }, async () => {
+      expect(getRunOverrides()).toEqual({ conversationId: 'conv-only' })
+      await Promise.resolve()
+      expect(getRunOverrides()?.conversationId).toBe('conv-only')
+    })
+    expect(getRunOverrides()).toBeUndefined()
+  })
+
   test('carry the adaptive guard through the async scope', async () => {
     await withRunOverrides(
       {

@@ -12,6 +12,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   ANYBUFF_PROVIDER_PRESETS,
   createProviderPresetConfig,
+  resolveConfiguredProviderModel,
   resolveModelCapabilities,
 } from '../provider-config'
 
@@ -199,6 +200,68 @@ describe('preset defaults (B1c decision, 2026-09-05)', () => {
   test('seeded agents inherit the kimi-k3 default', () => {
     const config = createProviderPresetConfig('opencode-go')
     expect(config.agents?.['evaluator']).toBe('opencode-go/kimi-k3')
+  })
+})
+
+describe('command-code preset', () => {
+  test('targets the Provider API over OpenAI-compatible transport', () => {
+    const config = createProviderPresetConfig('command-code')
+    const provider = (config.providers as Record<string, any>)['command-code']
+    expect(provider.type).toBe('openai-compatible')
+    expect(provider.baseURL).toBe('https://api.commandcode.ai/provider/v1')
+    expect(provider.apiKeyEnv).toBe('COMMAND_CODE_API_KEY')
+    expect(provider.compatibility).toMatchObject({
+      stripCacheControl: true,
+      supportsTools: true,
+      supportsStopSequences: false,
+      stripProviderMetadata: true,
+    })
+    expect(
+      (provider.models as string[]).some((model) => /claude/i.test(model)),
+    ).toBe(false)
+    expect(provider.models).toContain('deepseek/deepseek-v4.1-flash')
+    expect(provider.models).toContain('moonshotai/Kimi-K3')
+    expect(provider.models).toContain('zai-org/GLM-5.3')
+  })
+
+  test('capabilities follow the models.dev input-window rule', () => {
+    expect(
+      resolvePresetCapabilities('command-code', 'deepseek/deepseek-v4.1-flash')
+        .context,
+    ).toEqual({ windowTokens: 1_000_000, outputTokens: 384_000 })
+    expect(resolvePresetCapabilities('command-code', 'gpt-5.6-luna').context).toEqual({
+      windowTokens: 922_000,
+      outputTokens: 128_000,
+    })
+    expect(resolvePresetCapabilities('command-code', 'moonshotai/Kimi-K3').context).toEqual({
+      windowTokens: 1_000_000,
+      outputTokens: 1_000_000,
+    })
+    expect(resolvePresetCapabilities('command-code', 'zai-org/GLM-5.3').context).toEqual({
+      windowTokens: 1_000_000,
+      outputTokens: 131_072,
+    })
+  })
+
+  test('defaults and seeded agents use DeepSeek v4.1 Flash; plan uses GPT-5.6 Luna', () => {
+    const config = createProviderPresetConfig('command-code')
+    expect(config.defaultModel).toBe('command-code/deepseek/deepseek-v4.1-flash')
+    expect(config.modes?.default).toBe('command-code/deepseek/deepseek-v4.1-flash')
+    expect(config.modes?.plan).toBe('command-code/gpt-5.6-luna')
+    expect(config.agents?.['evaluator']).toBe(
+      'command-code/deepseek/deepseek-v4.1-flash',
+    )
+  })
+
+  test('routes prefixed model ids without stripping vendor prefixes on the wire', () => {
+    const config = createProviderPresetConfig('command-code')
+    const resolved = resolveConfiguredProviderModel({
+      model: 'command-code/deepseek/deepseek-v4.1-flash',
+      loadedConfig: { config, sourceFilePaths: [] },
+      apiKeyOverrides: { 'command-code': 'test-key' },
+    })
+    expect(resolved?.providerId).toBe('command-code')
+    expect(resolved?.providerModel).toBe('deepseek/deepseek-v4.1-flash')
   })
 })
 

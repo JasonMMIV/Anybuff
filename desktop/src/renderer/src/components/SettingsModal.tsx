@@ -468,6 +468,20 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     description: 'GPT-5.5, GPT-5.4, GPT-4.1'
   },
   {
+    label: 'OpenCode Go',
+    baseURL: 'https://opencode.ai/zen/go/v1',
+    type: 'openai-compatible',
+    apiKeyEnv: 'OPENCODE_GO_API_KEY',
+    description: 'OpenCode Go subscription (GLM, Kimi, Qwen, MiniMax, DeepSeek)'
+  },
+  {
+    label: 'Command Code',
+    baseURL: 'https://api.commandcode.ai/provider/v1',
+    type: 'openai-compatible',
+    apiKeyEnv: 'COMMAND_CODE_API_KEY',
+    description: 'Command Code Provider API (DeepSeek, GPT, Kimi, GLM, Qwen)'
+  },
+  {
     label: 'Anthropic',
     baseURL: 'https://api.anthropic.com/v1',
     type: 'anthropic-compatible',
@@ -2362,7 +2376,7 @@ export default function SettingsModal({
         baseURL: p.baseURL.trim(),
         apiKey: (apiKeys[p.id] ?? '').trim(),
         providerId: p.id,
-        providerType: 'custom'
+        providerType: p.type
       })) as { ok: boolean; models?: string[]; error?: string }
       if (!result.ok) {
         setTestMsg({ id: p.id, text: `Connection failed: ${result.error ?? 'Unknown error'}`, ok: false })
@@ -2395,7 +2409,7 @@ export default function SettingsModal({
         baseURL: p.baseURL.trim(),
         apiKey: (apiKeys[p.id] ?? '').trim(),
         providerId: p.id,
-        providerType: 'custom'
+        providerType: p.type
       })) as { ok: boolean; models?: string[]; error?: string }
       if (!result.ok) {
         setError(`Failed to fetch models: ${result.error ?? 'Unknown error'}`)

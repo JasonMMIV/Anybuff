@@ -38,6 +38,8 @@ import {
   resolveImageSize,
   type ImageProfile,
 } from './image-sizes'
+import { providerSessionHeaders } from './provider-session-headers'
+import { getRunOverrides } from './run-overrides'
 
 import type { GeneratedImage, ImageGenerationDeps } from '@codebuff/common/types/contracts/agent-runtime'
 import type {
@@ -437,6 +439,11 @@ async function downloadImage(url: string, signal: AbortSignal): Promise<Uint8Arr
 
 function providerHeaders(provider: ResolvedProviderModel): Record<string, string> {
   return {
+    ...providerSessionHeaders({
+      providerId: provider.providerId,
+      baseURL: provider.provider.baseURL,
+      conversationId: getRunOverrides()?.conversationId,
+    }),
     ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
     'user-agent': 'anybuff-image/1.0',
   }

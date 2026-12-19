@@ -70,6 +70,24 @@ describe('generateUtilityText', () => {
     expect(getRunOverrides()).toBeUndefined()
   })
 
+  test('propagates a conversation id into the run overrides', async () => {
+    await generateUtilityText({
+      model: 'openai/gpt-5.5',
+      prompt: 'Name this conversation',
+      conversationId: 'task-123',
+    })
+
+    expect(overrides).toEqual([
+      {
+        defaultModel: 'openai/gpt-5.5',
+        defaultReasoningEffort: 'default',
+        disableAdaptiveReasoning: true,
+        conversationId: 'task-123',
+      },
+    ])
+    expect(getRunOverrides()).toBeUndefined()
+  })
+
   test('returns an empty string when the request is aborted', async () => {
     nextResult = { aborted: true }
     await expect(generateUtilityText({ model: 'openai/gpt-5.5', prompt: 'x' })).resolves.toBe('')

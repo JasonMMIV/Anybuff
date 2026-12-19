@@ -37,7 +37,11 @@ import {
   type ProviderConfig,
   type ReasoningLadderInfo,
 } from '../settings/settings'
-import { refreshModelCatalog } from '@codebuff/sdk'
+import {
+  oauthStableUuid,
+  providerSessionHeaders,
+  refreshModelCatalog,
+} from '@codebuff/sdk'
 import {
   DEFAULT_CATALOG_WARM_TIMEOUT_MS,
   warmModelCatalogForProviders,
@@ -222,10 +226,12 @@ async function postChatCompletion(opts: {
   url: string
   apiKey: string | undefined
   body: Record<string, unknown>
+  sessionHeaders?: Record<string, string>
 }): Promise<{ ok: boolean; status: number; body: string }> {
   const res = await fetch(opts.url, {
     method: 'POST',
     headers: {
+      ...(opts.sessionHeaders ?? {}),
       'Content-Type': 'application/json',
       ...(opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {}),
     },
@@ -310,6 +316,17 @@ export async function probeReasoningEffortChannel(payload: {
       return { ok: false, error: 'no API key stored for this provider — save one in Providers first' }
     }
     const url = `${provider.baseURL.replace(/\/+$/, '')}/chat/completions`
+    // Probe requests have no conversation; a deterministic per-provider/model
+    // session id keeps provider-side attribution stable across probe retries.
+    const probeSessionId = oauthStableUuid(
+      `${providerId}:${model}:reasoning_probe`,
+    )
+    const sessionHeaders = providerSessionHeaders({
+      providerId,
+      baseURL: provider.baseURL,
+      sessionId: probeSessionId,
+      conversationId: probeSessionId,
+    })
 
     const results: ProbeRungResult[] = []
     // MC-2.2: the full-bodies backing the UI's 400-char excerpts are kept
@@ -329,6 +346,7 @@ export async function probeReasoningEffortChannel(payload: {
         round1 = await postChatCompletion({
           url,
           apiKey,
+          sessionHeaders,
           body: {
             model,
             messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
@@ -379,6 +397,7 @@ export async function probeReasoningEffortChannel(payload: {
         round2 = await postChatCompletion({
           url,
           apiKey,
+          sessionHeaders,
           body: {
             model,
             messages: [

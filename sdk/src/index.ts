@@ -239,6 +239,22 @@ export type {
   TerminalCommandSpawnRequest,
 } from './tools/run-terminal-command'
 export {
+  COMMAND_CODE_SESSION_HEADER,
+  OPENCODE_CLIENT_HEADER,
+  OPENCODE_CLIENT_ID,
+  OPENCODE_SESSION_HEADER,
+  commandCodeModelSupportsEndpoint,
+  commandCodeSessionHeaders,
+  isCommandCodeBaseUrl,
+  isOpenCodeBaseUrl,
+  oauthStableUuid,
+  openCodeSessionHeaders,
+  providerSessionHeaders,
+  resolveCommandCodeSessionId,
+  resolveOpenCodeSessionId,
+} from './impl/provider-session-headers'
+export type { ProviderSessionIdentity } from './impl/provider-session-headers'
+export {
   promptAiSdk,
   promptAiSdkStream,
   promptAiSdkStructured,

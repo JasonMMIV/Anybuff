@@ -2558,6 +2558,115 @@ const OPENCODE_GO_MODELS = [
   'grok-4.6',
 ] as const
 
+// Command Code (Provider API) serves its `/models` list with vendor-prefixed
+// ids for most labs. Values follow the same models.dev fill rule (window =
+// limit.input ?? limit.context, output = limit.output). Claude models are
+// excluded here because they are `/messages`-only and this preset uses the
+// OpenAI-compatible `/chat/completions` transport.
+const COMMAND_CODE_MODEL_CAPABILITIES = {
+  // DeepSeek
+  'deepseek/deepseek-v4.1-flash': {
+    context: { windowTokens: 1_000_000, outputTokens: 384_000 },
+  },
+  'deepseek/deepseek-v4-pro': {
+    context: { windowTokens: 1_000_000, outputTokens: 384_000 },
+  },
+  'deepseek/deepseek-v4-flash': {
+    context: { windowTokens: 1_000_000, outputTokens: 384_000 },
+  },
+  // OpenAI-compatible GPT family
+  'gpt-5.6-luna': {
+    context: { windowTokens: 922_000, outputTokens: 128_000 },
+  },
+  'gpt-5.5': {
+    context: { windowTokens: 400_000, outputTokens: 128_000 },
+  },
+  'gpt-5.4': {
+    context: { windowTokens: 400_000, outputTokens: 128_000 },
+  },
+  'gpt-5.4-mini': {
+    context: { windowTokens: 272_000, outputTokens: 128_000 },
+  },
+  'gpt-5.3-codex': {
+    context: { windowTokens: 272_000, outputTokens: 128_000 },
+  },
+  // Kimi
+  'moonshotai/Kimi-K3': {
+    context: { windowTokens: 1_000_000, outputTokens: 1_000_000 },
+  },
+  'moonshotai/Kimi-K2.7-Code': {
+    context: { windowTokens: 256_000, outputTokens: 256_000 },
+  },
+  'moonshotai/Kimi-K2.6': {
+    context: { windowTokens: 256_000, outputTokens: 256_000 },
+  },
+  // GLM
+  'zai-org/GLM-5.3': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  'zai-org/GLM-5.2': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  // Qwen
+  'Qwen/Qwen3.8-Max': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  'Qwen/Qwen3.8-Flash': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  'Qwen/Qwen3.7-Max': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  // MiniMax
+  'MiniMaxAI/MiniMax-M3': {
+    context: { windowTokens: 1_000_000, outputTokens: 512_000 },
+  },
+  // xAI / LongCat / Gemini / Tencent
+  'xai/grok-4.6': {
+    context: { windowTokens: 500_000, outputTokens: 500_000 },
+  },
+  'meituan/LongCat-2.0': {
+    context: { windowTokens: 1_000_000, outputTokens: 131_072 },
+  },
+  'google/gemini-3.7-flash': {
+    context: { windowTokens: 1_048_576, outputTokens: 65_536 },
+  },
+  'tencent/hy4-preview': {
+    context: { windowTokens: 983_040, outputTokens: 65_536 },
+  },
+} satisfies Record<string, ModelCapabilitiesInput>
+
+const COMMAND_CODE_MODELS = [
+  // DeepSeek
+  'deepseek/deepseek-v4.1-flash',
+  'deepseek/deepseek-v4-pro',
+  'deepseek/deepseek-v4-flash',
+  // GPT
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.3-codex',
+  // Kimi
+  'moonshotai/Kimi-K3',
+  'moonshotai/Kimi-K2.7-Code',
+  'moonshotai/Kimi-K2.6',
+  // GLM
+  'zai-org/GLM-5.3',
+  'zai-org/GLM-5.2',
+  // Qwen
+  'Qwen/Qwen3.8-Max',
+  'Qwen/Qwen3.8-Flash',
+  'Qwen/Qwen3.7-Max',
+  // MiniMax
+  'MiniMaxAI/MiniMax-M3',
+  // Other labs
+  'xai/grok-4.6',
+  'meituan/LongCat-2.0',
+  'google/gemini-3.7-flash',
+  'tencent/hy4-preview',
+] as const
+
 const OPENAI_MODEL_CAPABILITIES = {
   // W = limit.input (the real prompt ceiling); total window in comments.
   'gpt-5.5': { context: { windowTokens: 922_000, outputTokens: 128_000 } },
@@ -2622,6 +2731,38 @@ export const ANYBUFF_PROVIDER_PRESETS = {
           },
           models: [...OPENCODE_GO_MODELS],
           modelCapabilities: OPENCODE_GO_MODEL_CAPABILITIES,
+        },
+      },
+    },
+  },
+  'command-code': {
+    id: 'command-code',
+    label: 'Command Code',
+    description:
+      'Command Code Provider API with DeepSeek, GPT, Kimi, GLM, Qwen, MiniMax, Grok, and LongCat coding models.',
+    envHelp: 'export COMMAND_CODE_API_KEY="your_command_code_key"',
+    config: {
+      defaultModel: 'command-code/deepseek/deepseek-v4.1-flash',
+      modes: {
+        default: 'command-code/deepseek/deepseek-v4.1-flash',
+        plan: 'command-code/gpt-5.6-luna',
+      },
+      providers: {
+        'command-code': {
+          type: 'openai-compatible',
+          baseURL: 'https://api.commandcode.ai/provider/v1',
+          apiKeyEnv: 'COMMAND_CODE_API_KEY',
+          supportsStructuredOutputs: false,
+          compatibility: {
+            stripCacheControl: true,
+            stringifyTextContent: true,
+            supportsTools: true,
+            supportsRequiredToolChoice: true,
+            supportsStopSequences: false,
+            stripProviderMetadata: true,
+          },
+          models: [...COMMAND_CODE_MODELS],
+          modelCapabilities: COMMAND_CODE_MODEL_CAPABILITIES,
         },
       },
     },

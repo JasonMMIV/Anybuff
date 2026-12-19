@@ -16,6 +16,12 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import {
+  COMMAND_CODE_SESSION_HEADER,
+  OPENCODE_CLIENT_HEADER,
+  OPENCODE_SESSION_HEADER,
+  oauthStableUuid,
+} from '@codebuff/sdk'
 import { installHostEnv } from '../env'
 import { noEncryptionSecrets } from './helpers'
 import { updateProviders } from '../settings/settings'
@@ -51,6 +57,7 @@ function pinEnv(remote: boolean): string {
 interface CapturedRequest {
   url: string
   body: Record<string, unknown>
+  headers: Headers
 }
 
 function chatResponse(opts: {
@@ -84,7 +91,8 @@ function installFetchMock(handler: (req: CapturedRequest, round: number) => Resp
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     round += 1
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-    const req = { url: String(input), body }
+    const headers = new Headers(init?.headers)
+    const req = { url: String(input), body, headers }
     captured.push(req)
     return handler(req, round)
   }) as typeof fetch
@@ -246,6 +254,110 @@ describe('probeReasoningEffort (MC-2.1: two-round shape + verdicts)', () => {
     expect(result.ok).toBe(false)
     expect(result.error).toContain('API key')
     expect(fired).toBe(0)
+    rmSync(dataDir2, { recursive: true, force: true })
+  })
+
+  test('unrelated providers get no automatic session headers on either round', async () => {
+    const captured = installFetchMock((_req, round) =>
+      round === 1
+        ? chatResponse({ reasoning: 'thinking…' })
+        : chatResponse({ content: 'ok' })
+    )
+    const result = (await host.dispatch('probeReasoningEffort', [
+      { providerId: 'goat', model: 'deepseek/deepseek-v4.1-flash', rungs: ['high'] },
+    ])) as unknown as { ok: boolean }
+    expect(result.ok).toBe(true)
+    expect(captured.length).toBe(2)
+    for (const req of captured) {
+      expect(req.headers.get(OPENCODE_SESSION_HEADER)).toBeNull()
+      expect(req.headers.get(OPENCODE_CLIENT_HEADER)).toBeNull()
+      expect(req.headers.get(COMMAND_CODE_SESSION_HEADER)).toBeNull()
+    }
+  })
+
+  test('OpenCode probe sends a deterministic session id on both rounds', async () => {
+    const dataDir2 = mkdtempSync(join(tmpdir(), 'host-probe-opencode-'))
+    installHostEnv({
+      paths: { dataDir: dataDir2, appDataDir: dataDir2, homeDir: dataDir2 },
+      secrets: { ...noEncryptionSecrets(), decryptString: () => 'k' },
+      keyOverrides: { opencode: 'k' },
+    })
+    updateProviders(
+      [
+        {
+          id: 'opencode',
+          label: 'OpenCode',
+          type: 'openai-compatible' as const,
+          baseURL: 'https://opencode.ai/zen/go/v1',
+          apiKeyEnv: 'OPENCODE_GO_API_KEY',
+          models: ['kimi-k3'],
+        },
+      ],
+      'opencode/kimi-k3',
+      'default',
+      'balanced'
+    )
+    const captured = installFetchMock((_req, round) =>
+      round === 1
+        ? chatResponse({ reasoning: 'thinking…' })
+        : chatResponse({ content: 'ok' })
+    )
+    const result = (await host.dispatch('probeReasoningEffort', [
+      { providerId: 'opencode', model: 'kimi-k3', rungs: ['high'] },
+    ])) as unknown as { ok: boolean }
+    expect(result.ok).toBe(true)
+    expect(captured.length).toBe(2)
+    const expected = oauthStableUuid('opencode:kimi-k3:reasoning_probe')
+    for (const req of captured) {
+      expect(req.headers.get(OPENCODE_SESSION_HEADER)).toBe(expected)
+      expect(req.headers.get(OPENCODE_CLIENT_HEADER)).toBe('anybuff')
+    }
+    rmSync(dataDir2, { recursive: true, force: true })
+  })
+
+  test('Command Code probe sends a deterministic session id on both rounds', async () => {
+    const dataDir2 = mkdtempSync(join(tmpdir(), 'host-probe-commandcode-'))
+    installHostEnv({
+      paths: { dataDir: dataDir2, appDataDir: dataDir2, homeDir: dataDir2 },
+      secrets: { ...noEncryptionSecrets(), decryptString: () => 'k' },
+      keyOverrides: { 'command-code': 'k' },
+    })
+    updateProviders(
+      [
+        {
+          id: 'command-code',
+          label: 'Command Code',
+          type: 'openai-compatible' as const,
+          baseURL: 'https://api.commandcode.ai/provider/v1',
+          apiKeyEnv: 'COMMAND_CODE_API_KEY',
+          models: ['deepseek/deepseek-v4.1-flash'],
+        },
+      ],
+      'command-code/deepseek/deepseek-v4.1-flash',
+      'default',
+      'balanced'
+    )
+    const captured = installFetchMock((_req, round) =>
+      round === 1
+        ? chatResponse({ reasoning: 'thinking…' })
+        : chatResponse({ content: 'ok' })
+    )
+    const result = (await host.dispatch('probeReasoningEffort', [
+      {
+        providerId: 'command-code',
+        model: 'deepseek/deepseek-v4.1-flash',
+        rungs: ['high'],
+      },
+    ])) as unknown as { ok: boolean }
+    expect(result.ok).toBe(true)
+    expect(captured.length).toBe(2)
+    const expected = oauthStableUuid(
+      'command-code:deepseek/deepseek-v4.1-flash:reasoning_probe'
+    )
+    for (const req of captured) {
+      expect(req.headers.get(COMMAND_CODE_SESSION_HEADER)).toBe(expected)
+      expect(req.headers.get(OPENCODE_SESSION_HEADER)).toBeNull()
+    }
     rmSync(dataDir2, { recursive: true, force: true })
   })
 

@@ -22,6 +22,8 @@ export interface UtilityTextOptions {
   apiKeyOverrides?: Record<string, string>
   maxOutputTokens?: number
   timeoutMs?: number
+  /** Stable conversation id for provider session-attribution headers. */
+  conversationId?: string
 }
 
 const NOOP_LOGGER: Logger = {
@@ -57,6 +59,7 @@ export async function generateUtilityText(opts: UtilityTextOptions): Promise<str
       defaultModel: opts.model,
       defaultReasoningEffort: 'default',
       disableAdaptiveReasoning: true,
+      ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
     },
     () =>
       promptAiSdk({

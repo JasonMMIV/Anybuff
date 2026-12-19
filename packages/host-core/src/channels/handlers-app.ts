@@ -29,6 +29,10 @@ import {
   type RunCostMode,
 } from '../settings/settings'
 import {
+  commandCodeModelSupportsEndpoint,
+  isCommandCodeBaseUrl,
+  oauthStableUuid,
+  providerSessionHeaders,
   recordGatewayModelFactsFromResponse,
   refreshModelCatalogIfStale,
 } from '@codebuff/sdk'
@@ -241,18 +245,56 @@ export async function fetchModels(payload: {
       void refreshModelCatalogIfStale()
       return { ok: true, models }
     }
-    // OpenAI-compatible /models
+    // OpenAI-compatible /models. OpenCode and Command Code require a stable
+    // provider session id; connection tests have no conversation, so derive a
+    // deterministic one from provider + base URL.
+    const providerId = payload.providerId ?? ''
+    const connectionSessionId = oauthStableUuid(
+      `${providerId}:${base}:connection`,
+    )
+    const sessionHeaders = providerSessionHeaders({
+      providerId,
+      baseURL: base,
+      sessionId: connectionSessionId,
+      conversationId: connectionSessionId,
+    })
     const res = await fetch(`${base}/models`, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      headers: {
+        ...sessionHeaders,
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
       signal: AbortSignal.timeout(15000),
     })
     if (!res.ok) return { ok: false, error: `HTTP ${res.status} ${res.statusText}` }
-    const data = (await res.json()) as { data?: { id?: string }[] }
+    const data = (await res.json()) as {
+      data?: Array<{ id?: string; supported_endpoints?: unknown }>
+    }
+    const rawRows = data.data ?? []
+    // Command Code's /models advertises supported_endpoints per model (e.g.
+    // Claude models are /messages-only). Filter by the configured transport;
+    // gateway facts below still receive the raw unfiltered payload. Older
+    // callers that omit providerType keep the OpenAI-compatible default.
+    const commandCodeEndpoint =
+      payload.providerType === 'anthropic-compatible'
+        ? '/messages'
+        : '/chat/completions'
+    const rows = isCommandCodeBaseUrl(base)
+      ? rawRows.filter(
+          (row) =>
+            row !== null &&
+            typeof row === 'object' &&
+            !Array.isArray(row) &&
+            commandCodeModelSupportsEndpoint(
+              row as unknown as Record<string, unknown>,
+              commandCodeEndpoint,
+            ),
+        )
+      : rawRows
     // Gemini-style endpoints list ids with a "models/" prefix; strip it so
     // stored ids match what /chat/completions expects and selectors render
     // clean names.
     const models = [
-      ...new Set((data.data ?? []).map((m) => (m.id ?? '').replace(/^models\//, '')).filter(Boolean).sort()),
+      ...new Set(rows.map((m) => (m.id ?? '').replace(/^models\//, '')).filter(Boolean).sort()),
     ]
     if (models.length === 0) return { ok: false, error: 'No model data in response' }
     // ADR-31: many gateways expose `context_length` / `max_output_tokens` in

@@ -14,6 +14,7 @@ import {
   createHost,
   CHANNELS,
   getOrCreateSession,
+  saveTaskRunState,
   saveTaskTranscript,
   dropSession,
   findTaskRecord,
@@ -254,6 +255,53 @@ describe('task lifecycle round-trips', () => {
     expect(after?.task.prompt).toBe('First question')
     // `saveTaskTranscript` stamps updatedAt; the title write must not change it.
     expect(after?.task.updatedAt).toBe(before?.updatedAt)
+  })
+
+  test('generateTaskTitle falls back to the task id without a saved run state', async () => {
+    const entry = getOrCreateSession(dataDir, 'Session title prompt', undefined)
+    saveTaskTranscript(entry.taskId, [
+      { kind: 'user', text: 'Session title prompt' },
+      { kind: 'assistant', text: 'An answer' },
+    ])
+    dropSession(entry.taskId)
+
+    let seenConversationId: string | undefined
+    const result = await generateTaskTitleForTask(
+      entry.taskId,
+      () => {},
+      async (opts) => {
+        seenConversationId = opts.conversationId
+        return 'Session title'
+      },
+    )
+    expect(result.outcome).toBe('generated')
+    expect(seenConversationId).toBe(entry.taskId)
+    expect(findTaskRecord(entry.taskId)?.task.title).toBe('Session title')
+  })
+
+  test('generateTaskTitle reuses the saved chat trace session id', async () => {
+    const entry = getOrCreateSession(dataDir, 'Trace title prompt', undefined)
+    saveTaskTranscript(entry.taskId, [
+      { kind: 'user', text: 'Trace title prompt' },
+      { kind: 'assistant', text: 'An answer' },
+    ])
+    expect(
+      saveTaskRunState(entry.taskId, { traceSessionId: 'trace-conversation-1' }),
+    ).toBe(true)
+    dropSession(entry.taskId)
+
+    let seenConversationId: string | undefined
+    const result = await generateTaskTitleForTask(
+      entry.taskId,
+      () => {},
+      async (opts) => {
+        seenConversationId = opts.conversationId
+        return 'Trace title'
+      },
+    )
+    expect(result.outcome).toBe('generated')
+    expect(seenConversationId).toBe('trace-conversation-1')
+    expect(findTaskRecord(entry.taskId)?.task.title).toBe('Trace title')
   })
 
   test('generateTaskTitle materializes a pre-P0 Rename instead of overwriting it', async () => {

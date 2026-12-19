@@ -21,6 +21,12 @@ export type RunOverrides = {
    * This suppresses only the adaptive PICK, never native model reasoning.
    */
   disableAdaptiveReasoning?: boolean
+  /**
+   * Stable conversation identity used for provider session-attribution
+   * headers. Generated once per run (and persisted across follow-up turns by
+   * the host), never random per request.
+   */
+  conversationId?: string
 }
 
 const storage = new AsyncLocalStorage<RunOverrides>()
@@ -30,7 +36,8 @@ export function withRunOverrides<T>(overrides: RunOverrides | undefined, fn: () 
   if (
     !overrides?.defaultModel &&
     !overrides?.defaultReasoningEffort &&
-    !overrides?.disableAdaptiveReasoning
+    !overrides?.disableAdaptiveReasoning &&
+    !overrides?.conversationId
   ) {
     return fn()
   }

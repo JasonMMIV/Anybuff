@@ -414,14 +414,19 @@ export async function run(options: RunExecutionOptions): Promise<RunState> {
     setProviderApiKeyOverrides(options.apiKeyOverrides)
   }
 
+  // Stable conversation identity for provider session-attribution headers and
+  // trace metadata. Reuse the host-persisted id so every turn and retry of a
+  // conversation shares one session.
+  const traceSessionId =
+    options.previousRun?.traceSessionId ?? crypto.randomUUID()
+
   if (signal?.aborted) {
     const abortError = createAbortError(signal)
     return {
       sessionState: options.previousRun?.sessionState
         ? sanitizeSessionStateForPersistence(options.previousRun.sessionState)
         : undefined,
-      traceSessionId:
-        options.previousRun?.traceSessionId ?? crypto.randomUUID(),
+      traceSessionId,
       output: {
         type: 'error',
         message: abortError.message,
@@ -437,8 +442,9 @@ export async function run(options: RunExecutionOptions): Promise<RunState> {
     {
       defaultModel: options.defaultModel?.trim() || undefined,
       defaultReasoningEffort,
+      conversationId: traceSessionId,
     },
-    () => runOnce(options),
+    () => runOnce(options, traceSessionId),
   )
 }
 
@@ -492,7 +498,7 @@ async function runOnce({
   onUsageIncomplete,
   onCompaction,
   suppressRootUserPrompt,
-}: RunExecutionOptions): Promise<RunState> {
+}: RunExecutionOptions, traceSessionId: string): Promise<RunState> {
   const fsSourceValue = typeof fsSource === 'function' ? fsSource() : fsSource
   const fs = await fsSourceValue
   let spawn: CodebuffSpawn
@@ -622,7 +628,6 @@ async function runOnce({
   // A pre-ADR-43 run state may still carry view_image base64. Sanitize it
   // before it becomes the live context for this run.
   sessionState = sanitizeSessionStateForPersistence(sessionState)
-  const traceSessionId = previousRun?.traceSessionId ?? crypto.randomUUID()
 
   for (const toolName of COMPOSIO_META_TOOL_NAMES) {
     delete sessionState.fileContext.customToolDefinitions[toolName]

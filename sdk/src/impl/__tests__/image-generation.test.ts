@@ -4,6 +4,11 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 
 import { createImageGeneration, materializeAttachments } from '../image-generation'
+import {
+  OPENCODE_CLIENT_HEADER,
+  OPENCODE_SESSION_HEADER,
+} from '../provider-session-headers'
+import { withRunOverrides } from '../run-overrides'
 
 function png(width: number, height: number): Uint8Array {
   const bytes = new Uint8Array(24)
@@ -191,6 +196,55 @@ describe('createImageGeneration', () => {
       signal: new AbortController().signal,
     })
     expect(seenSize).toBe('1536x864')
+  })
+
+  it('sends provider session headers on image generation calls', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'anybuff.json')
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        providers: {
+          'oc-image': {
+            type: 'openai-compatible',
+            baseURL: 'https://opencode.ai/zen/go/v1',
+            apiKeyEnv: 'TEST_IMAGE_KEY',
+            models: ['gpt-image-2.6'],
+          },
+        },
+        defaultModel: 'oc-image/gpt-image-2.6',
+      }),
+    )
+    process.env.ANYBUFF_PROVIDER_CONFIG = configPath
+    let captured: Headers | undefined
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      captured = new Headers(init?.headers)
+      return new Response(
+        JSON.stringify({
+          data: [{ b64_json: Buffer.from(png(1024, 1024)).toString('base64') }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    await withRunOverrides({ conversationId: 'conv-image-1' }, async () => {
+      const deps = await createImageGeneration({
+        option: { model: 'oc-image/gpt-image-2.6', outputDir: join(dir, 'images'), maxPerRun: 2 },
+        apiKeyOverrides: { 'oc-image': 'test-key' },
+        canViewImages: true,
+        allowProjectPaths: false,
+        cwd: dir,
+      })
+      await deps!.createImage({
+        prompt: 'a cabin',
+        aspectRatio: '1:1',
+        signal: new AbortController().signal,
+      })
+    })
+
+    expect(captured?.get(OPENCODE_SESSION_HEADER)).toBe('conv-image-1')
+    expect(captured?.get(OPENCODE_CLIENT_HEADER)).toBe('anybuff')
+    expect(captured?.get('authorization')).toBe('Bearer test-key')
   })
 
   it('reserves success slots so parallel calls cannot exceed the cap', async () => {
