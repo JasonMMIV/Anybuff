@@ -69,6 +69,26 @@ export function isImageModelCandidate(
   return isImageGenerationModel(model, declared)
 }
 
+/**
+ * A provider/model pair that may serve as the main (chat/agent) model.
+ *
+ * Image-generation models are a separate role (the Settings `imageModel`
+ * route), so they are kept out of the composer's model selector and every
+ * other chat-model picker. The name-family test applies across provider
+ * types — a model named `gpt-image-*` / `*-image-*` is an image-generation
+ * model wherever it is served — and an explicit `modelCapabilities.image`
+ * declaration always opts the pair out of main-model use.
+ */
+export function isChatModelCandidate(
+  provider: {
+    modelCapabilities?: Record<string, { image?: unknown }>
+  },
+  model: string,
+): boolean {
+  const declared = Boolean(provider.modelCapabilities?.[model]?.image)
+  return !isImageGenerationModel(model, declared)
+}
+
 export type ImageProfileHint = 'openai' | 'xai' | 'other'
 
 /**

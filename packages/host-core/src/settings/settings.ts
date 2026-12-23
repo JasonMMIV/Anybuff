@@ -1,5 +1,6 @@
 import { writeFileAtomic } from '../files/atomic-write'
 import {
+  isChatModelCandidate,
   isImageModelCandidate,
   parseImageModelRoute,
 } from '@codebuff/common/util/image-models'
@@ -792,6 +793,52 @@ export function buildReasoningLadderInfos(
   return infos
 }
 
+/**
+ * ADR-43: true when `route` resolves to a configured provider/model pair that
+ * is a chat model. Unknown/incomplete routes return false — there is no pair
+ * to classify.
+ */
+function isChatModelRoute(providers: ProviderConfig[], route: string): boolean {
+  const { providerId, modelId } = parseImageModelRoute(route)
+  const provider = providers.find((p) => p.id === providerId)
+  if (!provider || !modelId || !(provider.models ?? []).includes(modelId)) return false
+  return isChatModelCandidate(provider, modelId)
+}
+
+/**
+ * ADR-43: true when `route` resolves to a configured provider/model pair that
+ * is an image-generation model (by name family or `modelCapabilities.image`).
+ * Unknown/incomplete routes pass through — there is no pair to classify.
+ */
+function isImageModelRoute(providers: ProviderConfig[], route: string): boolean {
+  const { providerId, modelId } = parseImageModelRoute(route)
+  const provider = providers.find((p) => p.id === providerId)
+  if (!provider || !modelId || !(provider.models ?? []).includes(modelId)) return false
+  return !isChatModelCandidate(provider, modelId)
+}
+
+/**
+ * ADR-43: keep the main (`activeModel`) model off image-generation models.
+ * A rejected candidate falls back to the previous main model when it is still
+ * a configured chat route, else the first configured chat model; when no chat
+ * model exists at all the value is returned untouched (nothing better to offer).
+ */
+function sanitizeMainModel(
+  providers: ProviderConfig[],
+  candidate: string | undefined,
+  previous?: string,
+): string {
+  const route = candidate?.trim() ?? ''
+  if (!route || !isImageModelRoute(providers, route)) return route
+  if (previous && previous.trim() && isChatModelRoute(providers, previous)) return previous
+  for (const provider of providers) {
+    for (const model of provider.models ?? []) {
+      if (isChatModelCandidate(provider, model)) return `${provider.id}/${model}`
+    }
+  }
+  return route
+}
+
 export function getAppSettings(): AppSettings {
   const s = loadSettings()
 
@@ -807,6 +854,14 @@ export function getAppSettings(): AppSettings {
   }
   if (typeof s.activeModel === 'string' && s.activeModel.includes('/models/')) {
     s.activeModel = s.activeModel.replace(/\/models\//, '/')
+    dirty = true
+  }
+  // ADR-43: an image-generation model can never be the main model. Repair a
+  // stale persisted activeModel (picked before the composer excluded image
+  // models) so anybuff.json's defaultModel stays a chat model.
+  const mainModel = sanitizeMainModel(s.providers, s.activeModel)
+  if (mainModel !== s.activeModel) {
+    s.activeModel = mainModel
     dirty = true
   }
   if (dirty) saveSettings(s)
@@ -1190,7 +1245,9 @@ export function updateProviders(
         : {}),
     }
   })
-  s.activeModel = activeModel || s.activeModel
+  // ADR-43: the main model can never be an image-generation model; selecting
+  // one falls back to the previous main model or the first configured chat model.
+  s.activeModel = sanitizeMainModel(s.providers, activeModel || s.activeModel, s.activeModel)
   s.reasoningEffort = reasoningEffort
   s.approvalMode = approvalMode
   saveSettings(s)

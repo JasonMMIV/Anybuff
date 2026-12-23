@@ -83,6 +83,7 @@ import {
   type TabSelection,
 } from './utils/tab-selection'
 import { getReasoningOptionsForModel } from './utils/reasoning'
+import { mainModelValues, resolveDefaultMainModel } from './utils/chat-models'
 import {
   autoRetryStripText,
   isAutoRetryStripVisible,
@@ -151,7 +152,13 @@ import { capTaskTitle, collectTitleBackfillCandidates, taskTitle } from './utils
 import type { UiEvent } from '../../preload'
 
 interface UiSettings {
-  providers: { id: string; label: string; models: string[] }[]
+  providers: {
+    id: string
+    label: string
+    models: string[]
+    /** ADR-43 image-generation declarations (custom image model opt-in). */
+    modelCapabilities?: Record<string, { image?: unknown }>
+  }[]
   activeModel: string
   reasoningEffort: string
   approvalMode: string
@@ -841,19 +848,26 @@ export default function App() {
       : null
   /** The tab that currently needs user input (titlebar badge). */
   const inputNeededTaskId = pendingAskUser?.taskId ?? approvalRequest?.taskId ?? null
+  // ADR-43: image-generation models can never be the main model. The global
+  // default and every tab fallback resolve to a chat model instead.
+  const defaultMainModel = resolveDefaultMainModel(settings.providers, settings.activeModel)
   const fallbackSelection: TabSelection = {
     mode: 'default',
-    model: settings.activeModel,
+    model: defaultMainModel,
     reasoningEffort: settings.reasoningEffort,
   }
   const activeTabSelection = resolveTabSelection(activeWorkspaceTab?.selection, fallbackSelection)
-  const availableModels = new Set(
-    settings.providers.flatMap((provider) => provider.models.map((model) => `${provider.id}/${model}`))
-  )
+  const availableModels = new Set(mainModelValues(settings.providers))
+  // The empty-set escape hatch only preserves a persisted tab preference when
+  // no provider models are configured at all; when only image models exist a
+  // stale image route must not slip back in as the main model.
+  const hasConfiguredModels = settings.providers.some((provider) => provider.models.length > 0)
   const activeModel =
-    activeTabSelection.model && (availableModels.size === 0 || availableModels.has(activeTabSelection.model))
+    activeTabSelection.model &&
+    (availableModels.has(activeTabSelection.model) ||
+      (!hasConfiguredModels && availableModels.size === 0))
       ? activeTabSelection.model
-      : settings.activeModel
+      : defaultMainModel
   const activeReasoningOptions = getReasoningOptionsForModel(
     activeModel,
     settings.reasoningLadders ?? {}
@@ -1314,7 +1328,7 @@ export default function App() {
         runningTaskId?: string | null
         runningTaskIds?: string[]
         settings: {
-          providers: { id: string; label: string; models: string[] }[]
+          providers: UiSettings['providers']
           activeModel: string
           reasoningEffort: string
           approvalMode: string
@@ -1540,7 +1554,10 @@ export default function App() {
       if (!tab) return
       const fallback: TabSelection = {
         mode: 'default',
-        model: settingsRef.current.activeModel,
+        model: resolveDefaultMainModel(
+          settingsRef.current.providers,
+          settingsRef.current.activeModel
+        ),
         reasoningEffort: settingsRef.current.reasoningEffort,
       }
       const current = resolveTabSelection(tab.selection, fallback)
@@ -4037,7 +4054,7 @@ export default function App() {
     setShowSettings(false)
     if (!isPreview) {
       void window.AnyBuff.getState().then((state) => {
-        const s = (state as { settings: { activeModel: string; reasoningEffort: string; approvalMode: string; providers: { id: string; label: string; models: string[] }[]; hasProvider?: boolean; reasoningLadders?: Record<string, string[]> } }).settings
+        const s = (state as { settings: { activeModel: string; reasoningEffort: string; approvalMode: string; providers: UiSettings['providers']; hasProvider?: boolean; reasoningLadders?: Record<string, string[]> } }).settings
         if (s) {
           setHasProvider(Boolean(s.hasProvider))
           setSettings({ providers: s.providers, activeModel: s.activeModel, reasoningEffort: s.reasoningEffort, approvalMode: s.approvalMode, reasoningLadders: s.reasoningLadders ?? {} })
@@ -4132,7 +4149,7 @@ export default function App() {
       setHasProvider(saved.hasProvider)
       if (!isPreview) {
         void window.AnyBuff.getState().then((state) => {
-          const s = (state as { settings: { activeModel: string; reasoningEffort: string; approvalMode: string; providers: { id: string; label: string; models: string[] }[]; reasoningLadders?: Record<string, string[]> } }).settings
+          const s = (state as { settings: { activeModel: string; reasoningEffort: string; approvalMode: string; providers: UiSettings['providers']; reasoningLadders?: Record<string, string[]> } }).settings
           if (s) {
             setSettings({ providers: s.providers, activeModel: s.activeModel, reasoningEffort: s.reasoningEffort, approvalMode: s.approvalMode, reasoningLadders: s.reasoningLadders ?? {} })
           }
@@ -4156,7 +4173,10 @@ export default function App() {
       if (!tab) return
       const fallback: TabSelection = {
         mode: 'default',
-        model: settingsRef.current.activeModel,
+        model: resolveDefaultMainModel(
+          settingsRef.current.providers,
+          settingsRef.current.activeModel
+        ),
         reasoningEffort: settingsRef.current.reasoningEffort,
       }
       const current = resolveTabSelection(tab.selection, fallback)
@@ -4214,7 +4234,10 @@ export default function App() {
     if (isPreview) return
     void window.AnyBuff.saveSettings({
       providers: settingsRef.current.providers,
-      activeModel: settingsRef.current.activeModel,
+      activeModel: resolveDefaultMainModel(
+        settingsRef.current.providers,
+        settingsRef.current.activeModel
+      ),
       reasoningEffort: settingsRef.current.reasoningEffort,
       approvalMode: settingsRef.current.approvalMode,
       apiKeys: {},
@@ -4755,7 +4778,10 @@ export default function App() {
       setTokenUsage(null)
       const selectionFallback: TabSelection = {
         mode: 'default',
-        model: settingsRef.current.activeModel,
+        model: resolveDefaultMainModel(
+          settingsRef.current.providers,
+          settingsRef.current.activeModel
+        ),
         reasoningEffort: settingsRef.current.reasoningEffort,
       }
       // Apply the sidebar's persisted selection immediately; the full snapshot

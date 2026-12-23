@@ -13,6 +13,7 @@ import { join } from 'path'
 import { installHostEnv } from '../env'
 import { noEncryptionSecrets } from './helpers'
 import {
+  getAppSettings,
   getImageGenerationConfig,
   loadSettings,
   saveSettings,
@@ -125,6 +126,29 @@ describe('image settings', () => {
 
       expect(loadSettings().imageModel).toBe('p/gpt-image-2.6')
       expect(getImageGenerationConfig()).toBeUndefined()
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  test('the main activeModel can never be an image-generation model', () => {
+    const dataDir = pinEnv()
+    try {
+      updateProviders([provider()], 'p/gpt-5.5', 'default', 'balanced')
+      updateProviders([provider()], 'p/gpt-image-2.6', 'default', 'balanced')
+      expect(loadSettings().activeModel).toBe('p/gpt-5.5')
+
+      // A dead previous route is not a valid fallback — use the first chat model.
+      updateProviders([provider()], 'ghost/model', 'default', 'balanced')
+      updateProviders([provider()], 'p/gpt-image-2.6', 'default', 'balanced')
+      expect(loadSettings().activeModel).toBe('p/gpt-5.5')
+
+      // A persisted stale image route self-heals on read (pre-fix settings file).
+      const s = loadSettings()
+      s.activeModel = 'p/gpt-image-2.6'
+      saveSettings(s)
+      expect(getAppSettings().activeModel).toBe('p/gpt-5.5')
+      expect(loadSettings().activeModel).toBe('p/gpt-5.5')
     } finally {
       rmSync(dataDir, { recursive: true, force: true })
     }

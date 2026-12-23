@@ -3,6 +3,7 @@ import { ArrowUpIcon, ChatIcon, FolderIcon, FolderOpenIcon, HammerIcon, Lightbul
 import CustomSelect from './CustomSelect'
 import { buildConversationMenu, conversationToken, defaultExpandedProject, filterConversations, groupConversationsByProject, isCompleteConversationToken, type MentionConversationInfo } from '../utils/conversation-mentions'
 import { timeAgo } from '../utils/time-ago'
+import { chatModelOptionList } from '../utils/chat-models'
 import type { ImageSkipCode } from '../utils/image-normalize'
 
 export interface Attachment {
@@ -51,6 +52,8 @@ interface ProviderOption {
   id: string
   label: string
   models: string[]
+  /** ADR-43 image-generation declarations (custom image model opt-in). */
+  modelCapabilities?: Record<string, { image?: unknown }>
 }
 
 /** Imperative bridge for per-tab drafts: snapshot the live textarea before a
@@ -806,6 +809,17 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
     return provider ? `${provider.label} · ${rest.join('/') || pid}` : activeModel || 'Select model'
   }, [activeModel, providers])
 
+  // ADR-43: image-generation models are a separate role (Settings → Image
+  // Model) and can never be the main model, so the main selector lists chat
+  // models only. The classifier is shared with the Settings image picker.
+  const modelOptions = useMemo(() => chatModelOptionList(providers), [providers])
+  const modelPlaceholder =
+    modelOptions.length > 0
+      ? 'Select model'
+      : providers.length === 0
+        ? 'No provider configured'
+        : 'No chat models configured'
+
   /** #20 Tab: when the caret sits right after a token with a single (or the
    *  first) file/agent match, complete it inline instead of inserting spaces. */
   const handleTabCompletion = (): boolean => {
@@ -1229,14 +1243,9 @@ export default function Composer({ ref, ...props }: ComposerProps & { ref?: Ref<
             size="small"
             placement="top"
             className="model-select"
-            placeholder={providers.length === 0 ? 'No provider configured' : 'Select model'}
-            options={providers.flatMap((p) =>
-              p.models.map((m) => ({
-                value: `${p.id}/${m}`,
-                label: `${p.label} / ${m}`
-              }))
-            )}
-            title={providers.length === 0 ? 'No provider configured' : `Model: ${modelLabel}`}
+            placeholder={modelPlaceholder}
+            options={modelOptions}
+            title={modelOptions.length === 0 ? modelPlaceholder : `Model: ${modelLabel}`}
           />
 
           <CustomSelect
