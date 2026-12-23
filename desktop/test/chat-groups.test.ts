@@ -114,7 +114,7 @@ describe('buildChatNodes', () => {
     expect(asGroup(nodes[1]).entries).toHaveLength(1)
   })
 
-  test('view_image and a repeated image id never add a second image row', () => {
+  test('view_image never adds a second image row for a generated image', () => {
     const image = generatedImage('img_00000000000000000002')
     const items: Item[] = [
       { kind: 'tool', tool: { status: 'done', toolName: 'generate_image', image } },
@@ -124,10 +124,16 @@ describe('buildChatNodes', () => {
 
     const nodes = buildChatNodes(items, { streaming: false })
 
+    // Only the generated image renders; the view_image call stays a folded
+    // tool card inside the process group.
     expect(types(nodes)).toEqual(['process', 'image', 'body'])
+    expect(asGroup(nodes[0]).entries.map((entry) => entry.type)).toEqual([
+      'tool',
+      'tool',
+    ])
   })
 
-  test('a standalone view_image result also surfaces as a conversation image', () => {
+  test('a standalone view_image result stays in the process group (no image row)', () => {
     const image = { ...generatedImage('img_00000000000000000003'), viewed: true }
     const items: Item[] = [
       { kind: 'tool', tool: { status: 'done', toolName: 'view_image', image } },
@@ -136,7 +142,15 @@ describe('buildChatNodes', () => {
 
     const nodes = buildChatNodes(items, { streaming: false })
 
-    expect(types(nodes)).toEqual(['process', 'image', 'body'])
+    expect(types(nodes)).toEqual(['process', 'body'])
+    const group = asGroup(nodes[0])
+    expect(group.entries).toHaveLength(1)
+    const entry = group.entries[0]
+    if (!entry || entry.type !== 'tool') throw new Error('expected a tool entry')
+    // Rendering changed, data did not: the tool card's chips and
+    // non-expandable summary still read the image metadata off this row.
+    expect(entry.item.tool?.toolName).toBe('view_image')
+    expect(entry.item.tool?.image).toEqual(image)
   })
 
   test('different generated images each get their own row', () => {

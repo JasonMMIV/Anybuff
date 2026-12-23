@@ -797,8 +797,10 @@ export const ImageMessage = memo(function ImageMessage({ image }: { image: ToolI
 
   const imageId = image.image_id
   const label = imageId ?? image.image_path ?? 'image'
-  const title = image.viewed ? 'Viewed image' : 'Generated image'
-  const HeaderIcon = image.viewed ? EyeIcon : ImageIcon
+  // Only `generate_image` results become conversation image rows; `view_image`
+  // stays a folded tool card, so an image row is always a generated image.
+  const title = 'Generated image'
+  const HeaderIcon = ImageIcon
   const tooLarge = Boolean(loadError && /larger than 8 mb/i.test(loadError))
 
   const copy = (value: string): void => {

@@ -12,9 +12,11 @@
  *            assistant items that still render a bubble); its reasoning is
  *            lifted OUT of the bubble and into the preceding group, so a turn
  *            reads: user → `> Worked` → answer;
- * - image  = a generated or viewed image, rendered as conversation body after
- *            its group (the picture is the point of the turn, not a folded
- *            process step);
+ * - image  = a generated image, rendered as conversation body after its group
+ *            (the picture is the point of the turn, not a folded process
+ *            step); `view_image` results stay inside the group as ordinary
+ *            tool cards — the pixels are for the model's eyes, not a second
+ *            picture row;
  * - plain  = user messages / file-change summaries / compaction notes / system
  *            rows — they close the current group.
  *
@@ -88,7 +90,7 @@ export type BodyNode = {
   isFinal: boolean
 }
 
-/** A generated/viewed image rendered as conversation body, never inside `process`. */
+/** A generated image rendered as conversation body, never inside `process`. */
 export type ImageNode = {
   type: 'image'
   key: string
@@ -159,10 +161,11 @@ export function buildChatNodes<T extends GroupableChatItem>(
     index: number,
     tool: NonNullable<GroupableChatItem['tool']>,
   ): void => {
-    // Both generation and viewing results become conversation images. The
-    // dedupe below keeps a `view_image` of an already-shown generated image
-    // from rendering it twice (the original duplicate-image bug).
-    if (tool.toolName !== 'generate_image' && tool.toolName !== 'view_image') return
+    // Only generation results become conversation images. `view_image` stays a
+    // folded tool card inside the process group: the pixels are for the model
+    // to inspect, not a second copy of the picture in the timeline. The dedupe
+    // below keeps a repeated image id from rendering twice.
+    if (tool.toolName !== 'generate_image') return
     const image = tool.image
     if (!image || 'errorMessage' in image) return
     const id = image.image_id ?? image.path
