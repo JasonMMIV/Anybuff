@@ -502,11 +502,15 @@ function isSearchTool(name: string): boolean {
 }
 
 /** Clean up raw tool detail strings (e.g. format JSON nicely). */
-function formatToolDetail(detail: string): string {
+export function formatToolDetail(detail: string): string {
   const trimmed = detail.trim()
   if (!trimmed) return ''
+  // Media output parts arrive as a trailing `[<mediaType>]` marker line (see
+  // normalizeEvent). Strip it so JSON metadata (e.g. a viewed image's path,
+  // id and dimensions) still parses and pretty-prints.
+  const parseable = trimmed.replace(/\s+\[[^\]\n]+\]$/, '')
   try {
-    const parsed = JSON.parse(trimmed)
+    const parsed = JSON.parse(parseable)
     if (parsed && typeof parsed === 'object') {
       // Check if it's an error message object
       if (typeof parsed.errorMessage === 'string') {
@@ -597,13 +601,17 @@ export const ToolCard = memo(function ToolCard({ tool, isLast }: { tool: ToolIte
   const name = tool.toolName ?? 'tool'
   const isAgentCard = name.startsWith('agent:')
 
-  // A successful image result owns its metadata in the conversation image row;
-  // expanding the tool card would only repeat the same JSON.
-  const hasImageSummary = Boolean(tool.image && !('errorMessage' in tool.image))
+  // A successful generate_image result owns its metadata in the conversation
+  // image row; expanding the tool card would only repeat the same JSON.
+  // view_image renders no image row, so its card is the only place the viewed
+  // image's facts live — it expands like every other tool card and reveals its
+  // JSON output (the viewed path, image id, dimensions, mime).
+  const hasImageSummary =
+    name === 'generate_image' && Boolean(tool.image && !('errorMessage' in tool.image))
   const hasDetail = Boolean(tool.detail?.trim()) && !hasImageSummary
   const hasTodos = name === 'write_todos' && Array.isArray(tool.todos) && tool.todos.length > 0
-  // With the metadata moved to the conversation image row there is nothing to
-  // expand — keep the header non-interactive instead of opening an empty body.
+  // generate_image carries its facts in the image row instead of a detail body,
+  // so its header stays non-interactive rather than opening an empty panel.
   const expandable = hasTodos || hasDetail
   // Skip parsing/formatting entirely while the card stays collapsed
   const webResults = open && hasDetail && isSearchTool(name) ? parseWebResults(tool.detail ?? '') : null
